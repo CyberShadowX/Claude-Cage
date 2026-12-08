@@ -67,6 +67,7 @@ jobs:
           node --test --test-timeout=300000 internal/cage/clipboard.test.cjs internal/cage/browser-audit.test.mjs internal/cage/browser-downloads.test.mjs internal/cage/browser-uploads.test.mjs internal/cage/browser-login.test.mjs internal/cage/browser-clipboard.test.mjs internal/cage/browser-visibility.test.mjs internal/cage/native-input.test.mjs internal/cage/display-density.test.mjs internal/cage/browser-wheel.test.mjs scripts/cleanup-apps.test.mjs
           uv run internal/cage/claude-account.test.py
           uv run internal/cage/display-governor.test.py
+          uv run internal/cage/guest-audio-output.test.py
           uv run internal/cage/save-download.test.py
           uv run internal/cage/editor-migrate.test.py
           uv run --no-project internal/workbench/cache_maintenance_test.py
