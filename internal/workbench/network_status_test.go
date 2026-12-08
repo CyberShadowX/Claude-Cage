@@ -59,7 +59,7 @@ func TestNetworkStatusImmediatelyAfterManualGrant(t *testing.T) {
 				s.checkProxyHealth() // The isolated profile has no running proxy core.
 				issue = "内置代理未就绪；外网保持关闭"
 			} else {
-				s.finishSafetyObservation(t.Context(), client, openBeforeFailure, "", issue, true)
+				s.finishSafetyObservation(t.Context(), client, openBeforeFailure, "", issue, true, "")
 			}
 			s.publishGate(openBeforeFailure) // A delayed poll must not clear the current failure.
 			s.proxyNetworkLost = true

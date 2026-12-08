@@ -219,3 +219,37 @@ func TestBrowserClientLogsAllowlistedReasonOnly(t *testing.T) {
 		t.Fatalf("guest error or request detail leaked into diagnostics log: %s", text)
 	}
 }
+
+func TestBrowserClientLogsAuditStageWithoutGuestText(t *testing.T) {
+	profile := t.TempDir()
+	previous := diagnostics.Default()
+	diagnostics.SetDefault(diagnostics.New(profile))
+	t.Cleanup(func() { diagnostics.SetDefault(previous) })
+	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"stage": "attach_target",
+			"code":  "cdp_timeout",
+			"error": "Browser command timed out: Target.attachToTarget /home/cage/secret-token",
+		})
+	}))
+	defer guest.Close()
+	client := localBrowserClient(t, context.Background(), guest)
+	_, err := client.request(context.Background(), "token", http.MethodPost, "/audit", []byte(`{}`))
+	var class classifiedBrowserError
+	if err == nil || !errors.As(err, &class) || class.stage != "attach_target" || class.code != "cdp_timeout" || !strings.Contains(err.Error(), "浏览器控制暂时无响应") {
+		t.Fatalf("audit failure was not classified: %v", err)
+	}
+	log, readErr := os.ReadFile(filepath.Join(profile, "logs", "events.jsonl"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	text := string(log)
+	if !strings.Contains(text, "operation=/audit http=500 stage=attach_target code=cdp_timeout") {
+		t.Fatalf("missing redacted audit stage: %s", text)
+	}
+	if strings.Contains(text, "secret-token") || strings.Contains(text, "/home/cage") || strings.Contains(text, "Target.attachToTarget") {
+		t.Fatalf("guest exception leaked into diagnostics log: %s", text)
+	}
+}

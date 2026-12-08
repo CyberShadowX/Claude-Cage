@@ -16,11 +16,16 @@ type networkInterruption struct {
 	LastError            string     `json:"last_error,omitempty"`
 	Next                 *time.Time `json:"next,omitempty"`
 	RecoveryStatus       string     `json:"recovery_status,omitempty"`
+	// Wait is a fixed token for the status bar: guest_memory, host_memory,
+	// both_memory, memory, or browser_check. It is not free text.
+	Wait string `json:"wait,omitempty"`
 }
 
 // Called when publishing an accepted gate state, with s.mu held. A status poll
 // after a controller restart cannot identify the first reason of an old closure.
 func (s *Server) observeInterruptionLocked(old *cage.GateStatus, state cage.GateStatus) string {
+	wait := s.safety.closeWait
+	s.safety.closeWait = ""
 	incident := s.safety.interruption
 	if s.networkPaused || s.closing || (incident != nil && (incident.runID != state.RunID || incident.configuration != state.Configuration)) {
 		s.safety.interruption = nil
@@ -34,7 +39,7 @@ func (s *Server) observeInterruptionLocked(old *cage.GateStatus, state cage.Gate
 	if old == nil || old.Mode != cage.GateOpen || state.Mode != cage.GateClosed || old.RunID != state.RunID || old.Configuration != state.Configuration || state.Epoch != old.Epoch+1 {
 		return ""
 	}
-	incident = &networkInterruption{runID: state.RunID, configuration: state.Configuration, Reason: diagnostics.Redact(state.Reason)}
+	incident = &networkInterruption{runID: state.RunID, configuration: state.Configuration, Reason: diagnostics.Redact(state.Reason), Wait: wait}
 	if !at.IsZero() {
 		incident.ClosedAt = &at
 	}
@@ -78,5 +83,25 @@ func (s *Server) interruptionStatusLocked(now time.Time) *networkInterruption {
 	}
 	view.RecoveryStatus = recovery
 	view.Next = next
+	if code := s.memoryWaitCodeLocked(); code != "" {
+		view.Wait = code
+	}
 	return &view
+}
+
+func (s *Server) memoryWaitCodeLocked() string {
+	r := s.recovery
+	if !r.pressureLogged && !r.pressureBackoff {
+		return ""
+	}
+	switch {
+	case r.pressureGuest && r.pressureHost:
+		return "both_memory"
+	case r.pressureGuest:
+		return "guest_memory"
+	case r.pressureHost:
+		return "host_memory"
+	default:
+		return "memory"
+	}
 }

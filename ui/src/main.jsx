@@ -87,7 +87,7 @@ import {
 } from "./workspace-state.mjs";
 import { SafetyPanel, interruptionReason } from "./safety";
 import { SafetyChecklistContext, SafetyMessage } from "./safety-message";
-import { networkState, isGuestLocalURL } from "./safety-state.mjs";
+import { networkState, isGuestLocalURL, exitStatusLabel } from "./safety-state.mjs";
 import { needsProxySetup } from "./onboarding-state.mjs";
 import { NetworkLatency } from "./network-latency";
 import { NetworkSpeed } from "./network-speed";
@@ -561,6 +561,7 @@ function App() {
   const network = connectionError
     ? { mode: "unknown", label: "外网状态待确认" }
     : networkState(status);
+  const networkWait = exitStatusLabel(status);
   const runtimeLabel = tr(connectionError
     ? "连接中断"
     : busy
@@ -2626,8 +2627,10 @@ function App() {
             <span className="status-divider" />
             <button onClick={() => openSettings("network")}>
               <MapPin size={12} />
-              <span className={!status.network_error && (status.location || status.safety?.exit_ip) ? "status-network-value" : undefined}>
-                {status.network_error
+              <span className={!networkWait && !status.network_error && (status.location || status.safety?.exit_ip) ? "status-network-value" : undefined}>
+                {networkWait
+                  ? localizeBackendMessage(networkWait, tr)
+                  : status.network_error
                   ? tr("出口待确认")
                   : status.location || status.safety?.exit_ip
                     ? [

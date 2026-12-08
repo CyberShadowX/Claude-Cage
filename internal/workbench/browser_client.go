@@ -144,7 +144,7 @@ func (c *browserClient) request(ctx context.Context, token, method, path string,
 		}
 		if code == "cdp_timeout" || code == "browser_busy" {
 			diagnostics.Log("warn", "browser", fmt.Sprintf("operation=%s http=%d stage=%s code=%s", path, response.StatusCode, stage, code))
-			return nil, browserControlFailure(path, code)
+			return nil, withAuditClass(browserControlFailure(path, code), stage, code)
 		}
 
 		known := map[string]string{
@@ -187,10 +187,10 @@ func (c *browserClient) request(ctx context.Context, token, method, path string,
 		}
 		if reason := known[result.Error]; reason != "" {
 			diagnostics.Log("warn", "browser", fmt.Sprintf("operation=%s http=%d reason=%s%s", path, response.StatusCode, result.Error, auditFieldSuffix(stage, code)))
-			return nil, errors.New(browserOperation(path) + "失败：" + reason)
+			return nil, withAuditClass(errors.New(browserOperation(path)+"失败："+reason), stage, code)
 		}
 		diagnostics.Log("warn", "browser", fmt.Sprintf("operation=%s http=%d%s", path, response.StatusCode, auditFieldSuffix(stage, code)))
-		return nil, serviceHTTPFailure(browserOperation(path), response.StatusCode)
+		return nil, withAuditClass(serviceHTTPFailure(browserOperation(path), response.StatusCode), stage, code)
 	}
 	return data, nil
 }
@@ -256,6 +256,24 @@ func knownAuditFields(stage, code string) (string, string) {
 	}
 	return stage, code
 }
+
+// classifiedBrowserError carries the stage and code already accepted by
+// knownAuditFields. The original guest text stays on the inner error only
+// when that error is one of the fixed messages.
+type classifiedBrowserError struct {
+	stage, code string
+	err         error
+}
+
+func withAuditClass(err error, stage, code string) error {
+	if err == nil || (stage == "" && code == "") {
+		return err
+	}
+	return classifiedBrowserError{stage: stage, code: code, err: err}
+}
+
+func (e classifiedBrowserError) Error() string { return e.err.Error() }
+func (e classifiedBrowserError) Unwrap() error { return e.err }
 
 func auditFieldSuffix(stage, code string) string {
 	if stage == "" && code == "" {
