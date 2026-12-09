@@ -135,3 +135,21 @@ func TestRestoreOfficialBackendRejectsInvalidRecord(t *testing.T) {
 		t.Fatalf("backend changed to %q", got)
 	}
 }
+
+// The terminal update refuses only while the recorded rebuild is installed.
+func TestPatchedBackendActiveFollowsTheRecord(t *testing.T) {
+	f := newPatchedFixture(t)
+	if PatchedBackendActive(f.profile, f.backend) {
+		t.Fatal("active without a record")
+	}
+	f.record(t, nil)
+	if !PatchedBackendActive(f.profile, f.backend) {
+		t.Fatal("recorded rebuild not reported as active")
+	}
+	if _, err := restoreOfficialBackend(f.profile, f.backend); err != nil {
+		t.Fatal(err)
+	}
+	if PatchedBackendActive(f.profile, f.backend) {
+		t.Fatal("the restored original was reported as the rebuild")
+	}
+}

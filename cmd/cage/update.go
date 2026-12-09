@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
@@ -44,6 +46,11 @@ func runHostUpdate(ctx context.Context, config string, opts hostUpdateOptions, s
 	fmt.Fprintf(stdout, "Cage %s 可升级到 %s。\n", release.CurrentVersion, release.LatestVersion)
 	if opts.check {
 		return nil
+	}
+	if runtime.GOOS == "windows" {
+		if executable, err := os.Executable(); err == nil && appupdate.PatchedBackendActive(filepath.Dir(config), executable) {
+			return errors.New("当前后台是 fork 补丁版，命令行更新无法通过签名安装器对调用进程的校验。请在 Cage 窗口中点击更新；补丁程序会在新版本上自动重新套用修复。")
+		}
 	}
 	return installHostUpdate(ctx, config, release, stdin, stdout, stderr, opts.assumeYes)
 }
