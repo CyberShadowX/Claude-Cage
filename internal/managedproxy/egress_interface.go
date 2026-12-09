@@ -66,20 +66,32 @@ func NormalizeEgressInterface(name string) (string, error) {
 	return name, nil
 }
 
+// ChooseEgressInterface applies one egress NIC setting. An empty selection or
+// "auto" uses automatic. Any other name must exist, be up, and have a routable
+// IPv4 address. A failed manual choice is returned as an error and is never
+// replaced with another NIC.
+func ChooseEgressInterface(ctx context.Context, selected string, automatic func(context.Context) (string, error)) (string, error) {
+	name, err := NormalizeEgressInterface(selected)
+	if err != nil {
+		return "", err
+	}
+	if name == "" {
+		return automatic(ctx)
+	}
+	return RequireEgressInterface(name)
+}
+
 // EgressInterface is the interface the proxy core must bind for profile.
-// Automatic selection delegates to PhysicalInterface. A manual name is
-// returned only when that interface exists, is up, and has a routable IPv4
-// address. A missing, disabled, or IPv4-less choice is an error: this never
-// substitutes another interface.
 func EgressInterface(ctx context.Context, profile string) (string, error) {
+	return egressInterfaceFromProfile(ctx, profile, automaticInterface)
+}
+
+func egressInterfaceFromProfile(ctx context.Context, profile string, automatic func(context.Context) (string, error)) (string, error) {
 	selected, err := readEgressInterfacePreference(profile)
 	if err != nil {
 		return "", err
 	}
-	if selected == "" {
-		return automaticInterface(ctx)
-	}
-	return RequireEgressInterface(selected)
+	return ChooseEgressInterface(ctx, selected, automatic)
 }
 
 // RequireEgressInterface checks a manual choice. It returns the host's own
@@ -208,16 +220,9 @@ func egressNICError(name string, kind egressNICFailure) error {
 	}
 }
 
-// preflightBindInterface uses the same manual-or-automatic rule as the
-// running core. Automatic selection stays on preflightPhysicalInterface so
-// tests can substitute a NIC without a host route.
+// preflightBindInterface uses the same choice as the running core. Automatic
+// selection stays on preflightPhysicalInterface so tests can substitute a NIC
+// without a host route.
 func preflightBindInterface(ctx context.Context, profile string) (string, error) {
-	selected, err := readEgressInterfacePreference(profile)
-	if err != nil {
-		return "", err
-	}
-	if selected == "" {
-		return preflightPhysicalInterface(ctx)
-	}
-	return RequireEgressInterface(selected)
+	return egressInterfaceFromProfile(ctx, profile, preflightPhysicalInterface)
 }

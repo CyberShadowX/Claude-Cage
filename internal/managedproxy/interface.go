@@ -325,12 +325,10 @@ func (e *StaleInterfaceError) Error() string {
 	return "代理核心当前绑定的出口网卡或节点路由接口已变化；请重启代理核心以重新绑定"
 }
 
-// CheckInterfaceBinding verifies that the runtime config at configPath still
-// matches the host's current physical uplink and per-node host routes.
-func CheckInterfaceBinding(ctx context.Context, configPath string) error {
-	// config.yaml lives in <profile>/proxy/. The egress choice is the profile
-	// preference, shared with the workbench and `cage proxy-start`.
-	profile := filepath.Dir(filepath.Dir(configPath))
+// CheckInterfaceBinding verifies that the runtime config for profile still
+// matches the host's current egress NIC and per-node host routes.
+func CheckInterfaceBinding(ctx context.Context, profile string) error {
+	configPath := filepath.Join(Dir(profile), "config.yaml")
 	return checkInterfaceBindingWith(ctx, configPath, func(ctx context.Context) (string, error) {
 		return EgressInterface(ctx, profile)
 	}, BindingMatches)

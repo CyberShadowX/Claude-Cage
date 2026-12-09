@@ -758,7 +758,7 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	}
 	newEgress := v.Preferences.EgressInterface
 	if newEgress != "" && newEgress != oldEgress {
-		canonical, egressErr := requireEgressInterface(newEgress)
+		canonical, egressErr := managedproxy.ChooseEgressInterface(s.operationContext(), newEgress, physicalProxyInterface)
 		if egressErr != nil {
 			return egressErr
 		}

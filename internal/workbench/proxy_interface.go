@@ -19,7 +19,6 @@ var physicalProxyInterface = managedproxy.PhysicalInterface
 var proxyBindingMatches = managedproxy.BindingMatches
 var proxyInterfaceAvailable = managedproxy.InterfaceAvailable
 var proxyInterfaceCoreRunning = managedproxy.Running
-var requireEgressInterface = managedproxy.RequireEgressInterface
 
 type proxyInterfaceObservation struct {
 	name, configuration, jobID string
@@ -52,22 +51,14 @@ type proxyBindingCall struct {
 	err  error
 }
 
-// proxyEgressInterface is the NIC the core should be bound to. Automatic
-// selection uses the host route. A manual choice is accepted only when that
-// NIC is up and has a routable IPv4 address; otherwise the error is returned
-// and no other NIC is substituted.
+// proxyEgressInterface is the NIC the core should be bound to. The saved
+// preference is in memory; ChooseEgressInterface applies the same automatic
+// or strict manual rule as process start and preflight.
 func (s *Server) proxyEgressInterface(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	selected := s.preferences.EgressInterface
 	s.mu.Unlock()
-	selected, err := managedproxy.NormalizeEgressInterface(selected)
-	if err != nil {
-		return "", err
-	}
-	if selected == "" {
-		return physicalProxyInterface(ctx)
-	}
-	return requireEgressInterface(selected)
+	return managedproxy.ChooseEgressInterface(ctx, selected, physicalProxyInterface)
 }
 
 // Reading the host route can block inside the operating system and does not
@@ -403,9 +394,10 @@ func (s *Server) verifyProxyInterfaceBeforeUse(ctx context.Context) (string, err
 	return "", nil
 }
 
-// rebindAppliedEgress restarts the core on the saved egress NIC when a route
-// is already applied. A profile with no applied node keeps the preference
-// for the next start.
+// rebindAppliedEgress restarts the core after the user saves an egress NIC.
+// It is not an automatic recovery. A later automatic-retry count that keys
+// off the observed NIC name must not include this call; that boundary belongs
+// with the retry change after it rebases onto this one.
 func (s *Server) rebindAppliedEgress() error {
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {

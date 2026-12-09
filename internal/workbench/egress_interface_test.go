@@ -70,16 +70,24 @@ func TestManualEgressNICIsSavedAndRebindsTheCore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prevRequire, prevValidate, prevStart := requireEgressInterface, validateProxyCore, startProxyCore
-	t.Cleanup(func() {
-		requireEgressInterface, validateProxyCore, startProxyCore = prevRequire, prevValidate, prevStart
-	})
-	requireEgressInterface = func(name string) (string, error) {
-		if name != "Wi-Fi 2" {
-			t.Fatalf("validated %q", name)
-		}
-		return name, nil
+	nics, err := managedproxy.ListHostNICs("")
+	if err != nil {
+		t.Fatal(err)
 	}
+	name := ""
+	for _, nic := range nics {
+		if nic.Up && nic.IPv4 {
+			name = nic.Name
+			break
+		}
+	}
+	if name == "" {
+		t.Skip("this host has no up IPv4 NIC to save as a manual egress")
+	}
+	prevValidate, prevStart := validateProxyCore, startProxyCore
+	t.Cleanup(func() {
+		validateProxyCore, startProxyCore = prevValidate, prevStart
+	})
 	validateProxyCore = func(context.Context, string, managedproxy.Store) error { return nil }
 	rebound := false
 	startProxyCore = func(context.Context, string, managedproxy.Store) error {
@@ -87,9 +95,9 @@ func TestManualEgressNICIsSavedAndRebindsTheCore(t *testing.T) {
 		return nil
 	}
 	next := settingsView(old, s.preferences)
-	next.EgressInterface = "Wi-Fi 2"
+	next.EgressInterface = name
 	cfg, prefs, err := proposedSettings(next, old, s.profile)
-	if err != nil || prefs.EgressInterface != "Wi-Fi 2" {
+	if err != nil || prefs.EgressInterface != name {
 		t.Fatalf("prefs=%q err=%v", prefs.EgressInterface, err)
 	}
 	if err := s.apply(savedProfile{Config: cfg, Preferences: prefs}, false); err != nil {
@@ -98,11 +106,12 @@ func TestManualEgressNICIsSavedAndRebindsTheCore(t *testing.T) {
 	if !rebound {
 		t.Fatal("saving a manual NIC did not rebind the proxy core")
 	}
-	if s.preferences.EgressInterface != "Wi-Fi 2" {
+	if s.preferences.EgressInterface != name {
 		t.Fatalf("memory preference = %q", s.preferences.EgressInterface)
 	}
 	raw, err := os.ReadFile(filepath.Join(s.profile, "workbench.json"))
-	if err != nil || !strings.Contains(string(raw), `"egress_interface": "Wi-Fi 2"`) {
+	var saved Preferences
+	if err != nil || json.Unmarshal(raw, &saved) != nil || saved.EgressInterface != name {
 		t.Fatalf("preference not stored: %s %v", raw, err)
 	}
 }
@@ -153,15 +162,12 @@ func TestInvalidManualNICClosesGateWithoutRebinding(t *testing.T) {
 	before := gate.Status()
 	s.preferences.EgressInterface = "cage-missing-nic"
 	called := false
-	prevPhysical, prevRequire := physicalProxyInterface, requireEgressInterface
-	t.Cleanup(func() {
-		physicalProxyInterface, requireEgressInterface = prevPhysical, prevRequire
-	})
+	prevPhysical := physicalProxyInterface
+	t.Cleanup(func() { physicalProxyInterface = prevPhysical })
 	physicalProxyInterface = func(context.Context) (string, error) {
 		called = true
 		return "Ethernet", nil
 	}
-	requireEgressInterface = managedproxy.RequireEgressInterface
 	observed := s.observeProxyInterface(context.Background())
 	s.op.Lock()
 	s.applyProxyInterfaceObservation(observed)

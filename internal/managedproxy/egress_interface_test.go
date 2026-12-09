@@ -166,7 +166,7 @@ func TestManualEgressInterfaceIsWhatTheCoreBinds(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("interface-name: Ethernet\nproxies: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	err = CheckInterfaceBinding(context.Background(), configPath)
+	err = CheckInterfaceBinding(context.Background(), profile)
 	var stale *StaleInterfaceError
 	if !errors.As(err, &stale) || stale.Bound != "Ethernet" || stale.Current != "Wi-Fi 2" {
 		t.Fatalf("binding check compared against another NIC: %v", err)

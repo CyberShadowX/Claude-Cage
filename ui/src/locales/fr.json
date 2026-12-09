@@ -3723,5 +3723,8 @@
   "无法读取出口网卡设置，外网保持关闭": "Impossible de lire le réglage de la carte de sortie. L'accès externe reste fermé.",
   "出口网卡设置无效，外网保持关闭": "Le réglage de la carte de sortie est invalide. L'accès externe reste fermé.",
   "无法读取主机网卡，外网保持关闭": "Impossible de lire les cartes réseau de l'hôte. L'accès externe reste fermé.",
-  "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}": "Réglages enregistrés, mais le cœur du proxy n'a pas pu se lier à la carte de sortie choisie. L'accès externe reste fermé : {0}"
+  "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}": "Réglages enregistrés, mais le cœur du proxy n'a pas pu se lier à la carte de sortie choisie. L'accès externe reste fermé : {0}",
+  "{0}（未启用）": "{0} (désactivée)",
+  "{0}（无 IPv4）": "{0} (sans IPv4)",
+  "{0}（不存在）": "{0} (absente)"
 }
