@@ -297,15 +297,35 @@ func TestSameNICReturningAfterDisconnectRestartsTheRebindBudget(t *testing.T) {
 
 func TestManualEgressNICUsesTheAutomaticRebindBudget(t *testing.T) {
 	s, _ := interfaceMonitorServer(t)
-	prevRequire, prevValidate := requireEgressInterface, validateProxyCore
-	t.Cleanup(func() { requireEgressInterface, validateProxyCore = prevRequire, prevValidate })
-	s.preferences.EgressInterface = "en0"
-	requireEgressInterface = func(name string) (string, error) {
-		if name != "en0" {
-			t.Fatalf("checked %q", name)
-		}
-		return "en0", nil
+	nics, err := managedproxy.ListHostNICs("")
+	if err != nil {
+		t.Fatal(err)
 	}
+	nicName := ""
+	for _, nic := range nics {
+		if nic.Up && nic.IPv4 {
+			nicName = nic.Name
+			break
+		}
+	}
+	if nicName == "" {
+		t.Skip("this host has no up IPv4 NIC to use as a manual egress")
+	}
+	path := filepath.Join(s.profile, "proxy", "config.yaml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(string(data), "interface-name: en0", "interface-name: "+nicName, 1)
+	if updated == string(data) || !strings.Contains(updated, "interface-name: "+nicName) {
+		t.Fatalf("fixture binding was not rewritten: %s", data)
+	}
+	if err := os.WriteFile(path, []byte(updated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prevValidate := validateProxyCore
+	t.Cleanup(func() { validateProxyCore = prevValidate })
+	s.preferences.EgressInterface = nicName
 	validateProxyCore = func(context.Context, string, managedproxy.Store) error {
 		return errors.New("代理配置验证失败")
 	}
@@ -319,14 +339,14 @@ func TestManualEgressNICUsesTheAutomaticRebindBudget(t *testing.T) {
 	attempts, name := s.proxyNetworkAttempts, s.proxyNetworkName
 	s.proxyNetworkRetry = time.Now().Add(-time.Second)
 	s.mu.Unlock()
-	if first.Error == "" || attempts != 1 || name != "en0" {
+	if first.Error == "" || attempts != 1 || name != nicName {
 		t.Fatalf("manual NIC did not count the first automatic rebind: job=%+v attempts=%d name=%q", first, attempts, name)
 	}
 	s.applyProxyInterfaceObservation(s.observeProxyInterface(context.Background()))
 	second := awaitJobIdle(t, &s.jobs)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if second.ID == first.ID || second.Error == "" || s.proxyNetworkAttempts != 2 || s.proxyNetworkName != "en0" {
+	if second.ID == first.ID || second.Error == "" || s.proxyNetworkAttempts != 2 || s.proxyNetworkName != nicName {
 		t.Fatalf("manual NIC did not keep counting: job=%+v attempts=%d name=%q", second, s.proxyNetworkAttempts, s.proxyNetworkName)
 	}
 }
