@@ -220,7 +220,7 @@ func TestInterfaceRecoveryBacksOffAndStops(t *testing.T) {
 			t.Fatalf("attempts=%d, want %d", gotAttempts, attempt)
 		}
 		if attempt >= proxyRebindMaxAttempts {
-			if !retry.IsZero() || !strings.Contains(s.safety.monitorError, "自动重试已停止") || !strings.Contains(s.safety.monitorError, "代理配置验证失败") {
+			if !retry.IsZero() || s.safety.monitorError != "代理配置验证失败" || strings.Contains(s.safety.monitorError, proxyRebindStoppedNext) {
 				t.Fatalf("gave up with retry=%s error=%q", retry, s.safety.monitorError)
 			}
 			continue
@@ -260,6 +260,124 @@ func TestInterfaceRecoveryBacksOffAndStops(t *testing.T) {
 	}
 	if job := awaitJobIdle(t, &s.jobs); job.Error != "" || s.proxyNetworkLost || s.proxyNetworkAttempts != 0 || s.proxyNetworkName != "" || !s.proxyNetworkRetry.IsZero() {
 		t.Fatalf("successful rebind left the backoff budget: %+v lost=%v attempts=%d", job, s.proxyNetworkLost, s.proxyNetworkAttempts)
+	}
+}
+
+func TestSameNICReturningAfterDisconnectRestartsTheRebindBudget(t *testing.T) {
+	s, _ := interfaceMonitorServer(t)
+	physical, validate := physicalProxyInterface, validateProxyCore
+	t.Cleanup(func() { physicalProxyInterface, validateProxyCore = physical, validate })
+	validateProxyCore = func(context.Context, string, managedproxy.Store) error {
+		return errors.New("代理配置验证失败")
+	}
+	s.mu.Lock()
+	s.proxyNetworkLost = true
+	s.proxyNetworkAttempts = proxyRebindMaxAttempts
+	s.proxyNetworkName = "en0"
+	s.mu.Unlock()
+	physicalProxyInterface = func(context.Context) (string, error) {
+		return "", errors.New("未找到可用的物理 IPv4 网卡")
+	}
+	s.applyProxyInterfaceObservation(s.observeProxyInterface(context.Background()))
+	s.mu.Lock()
+	attempts, name, lost := s.proxyNetworkAttempts, s.proxyNetworkName, s.proxyNetworkLost
+	s.mu.Unlock()
+	if attempts != 0 || name != "" || !lost || s.jobs.snapshot().Running || s.jobs.snapshot().Kind == "proxy-network" {
+		t.Fatalf("disappearance did not clear the budget: attempts=%d name=%q lost=%v job=%+v", attempts, name, lost, s.jobs.snapshot())
+	}
+	physicalProxyInterface = func(context.Context) (string, error) { return "en0", nil }
+	s.applyProxyInterfaceObservation(s.observeProxyInterface(context.Background()))
+	job := awaitJobIdle(t, &s.jobs)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if job.Error == "" || job.Kind != "proxy-network" || s.proxyNetworkAttempts != 1 || s.proxyNetworkName != "en0" {
+		t.Fatalf("same NIC did not schedule a fresh rebind: job=%+v attempts=%d name=%q", job, s.proxyNetworkAttempts, s.proxyNetworkName)
+	}
+}
+
+func TestManualEgressNICUsesTheAutomaticRebindBudget(t *testing.T) {
+	s, _ := interfaceMonitorServer(t)
+	prevRequire, prevValidate := requireEgressInterface, validateProxyCore
+	t.Cleanup(func() { requireEgressInterface, validateProxyCore = prevRequire, prevValidate })
+	s.preferences.EgressInterface = "en0"
+	requireEgressInterface = func(name string) (string, error) {
+		if name != "en0" {
+			t.Fatalf("checked %q", name)
+		}
+		return "en0", nil
+	}
+	validateProxyCore = func(context.Context, string, managedproxy.Store) error {
+		return errors.New("代理配置验证失败")
+	}
+	s.mu.Lock()
+	s.proxyNetworkLost = true
+	s.proxyNetworkRetry = time.Now().Add(-time.Second)
+	s.mu.Unlock()
+	s.applyProxyInterfaceObservation(s.observeProxyInterface(context.Background()))
+	first := awaitJobIdle(t, &s.jobs)
+	s.mu.Lock()
+	attempts, name := s.proxyNetworkAttempts, s.proxyNetworkName
+	s.proxyNetworkRetry = time.Now().Add(-time.Second)
+	s.mu.Unlock()
+	if first.Error == "" || attempts != 1 || name != "en0" {
+		t.Fatalf("manual NIC did not count the first automatic rebind: job=%+v attempts=%d name=%q", first, attempts, name)
+	}
+	s.applyProxyInterfaceObservation(s.observeProxyInterface(context.Background()))
+	second := awaitJobIdle(t, &s.jobs)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if second.ID == first.ID || second.Error == "" || s.proxyNetworkAttempts != 2 || s.proxyNetworkName != "en0" {
+		t.Fatalf("manual NIC did not keep counting: job=%+v attempts=%d name=%q", second, s.proxyNetworkAttempts, s.proxyNetworkName)
+	}
+}
+
+func TestUserEgressRebindDoesNotConsumeAutomaticAttempts(t *testing.T) {
+	s, _ := interfaceMonitorServer(t)
+	validate := validateProxyCore
+	t.Cleanup(func() { validateProxyCore = validate })
+	validateProxyCore = func(context.Context, string, managedproxy.Store) error {
+		return errors.New("代理配置验证失败")
+	}
+	retry := time.Now().Add(time.Minute)
+	s.mu.Lock()
+	s.proxyNetworkLost = true
+	s.proxyNetworkAttempts = 2
+	s.proxyNetworkName = "en0"
+	s.proxyNetworkRetry = retry
+	s.safety.monitorError = "仍在自动重试"
+	s.mu.Unlock()
+	err := s.rebindAppliedEgress()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "代理配置验证失败") {
+		t.Fatal(err)
+	}
+	if s.proxyNetworkAttempts != 2 || s.proxyNetworkName != "en0" || !s.proxyNetworkRetry.Equal(retry) || !s.proxyNetworkLost || s.safety.monitorError != "仍在自动重试" {
+		t.Fatalf("user rebind changed the automatic budget: attempts=%d name=%q retry=%s lost=%v error=%q", s.proxyNetworkAttempts, s.proxyNetworkName, s.proxyNetworkRetry, s.proxyNetworkLost, s.safety.monitorError)
+	}
+}
+
+func TestAutomaticRebindStopMessageStaysStructured(t *testing.T) {
+	s, _ := interfaceMonitorServer(t)
+	physical, validate := physicalProxyInterface, validateProxyCore
+	t.Cleanup(func() { physicalProxyInterface, validateProxyCore = physical, validate })
+	physicalProxyInterface = func(context.Context) (string, error) { return "en0", nil }
+	validateProxyCore = func(context.Context, string, managedproxy.Store) error {
+		return errors.New("bind failed")
+	}
+	s.mu.Lock()
+	s.proxyNetworkLost = true
+	s.proxyNetworkAttempts = proxyRebindMaxAttempts - 1
+	s.proxyNetworkName = "en0"
+	s.proxyNetworkRetry = time.Now().Add(-time.Second)
+	s.mu.Unlock()
+	s.applyProxyInterfaceObservation(s.observeProxyInterface(context.Background()))
+	job := awaitJobIdle(t, &s.jobs)
+	if job.Error == "" || s.proxyNetworkAttempts != proxyRebindMaxAttempts || !s.proxyNetworkRetry.IsZero() {
+		t.Fatalf("job=%+v attempts=%d retry=%s", job, s.proxyNetworkAttempts, s.proxyNetworkRetry)
+	}
+	if !strings.Contains(s.safety.monitorError, "恢复代理连接失败：") || !strings.Contains(s.safety.monitorError, proxyRebindStoppedNext) || strings.Contains(s.safety.monitorError, "；"+proxyRebindStoppedNext) {
+		t.Fatalf("stop message is not a structured failure: %q", s.safety.monitorError)
 	}
 }
 

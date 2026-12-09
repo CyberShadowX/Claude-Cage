@@ -3237,6 +3237,7 @@
   "连接在返回完整结果前中断": "La conexión se interrumpió antes de devolver un resultado completo",
   "连接并登录": "Conectar e iniciar sesión",
   "连接恢复后会自动重试，也可手动重新检测。": "Se reintentará automáticamente al restablecer la conexión, o puedes volver a comprobarlo manualmente.",
+  "自动重试已停止，请手动重新检测或切换节点。": "Los reintentos automáticos se detuvieron. Vuelve a comprobar la conexión manualmente o cambia de nodo.",
   "连接状态待确认": "Estado de conexión pendiente de confirmación",
   "连接设备的 SSH 公钥": "Clave pública SSH del dispositivo cliente",
   "退出 Tailscale 登录？": "¿Cerrar sesión en Tailscale?",

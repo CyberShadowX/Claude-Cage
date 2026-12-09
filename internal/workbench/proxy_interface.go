@@ -76,7 +76,9 @@ func (s *Server) clearProxyNetworkOutageLocked() {
 }
 
 // noteProxyRebindScheduled arms one automatic rebind. Caller holds s.mu.
-// A new outage, or a different physical interface, starts a fresh budget.
+// A different interface name starts a fresh budget. The same name keeps the
+// current count. The missing-uplink branch clears that count, so Wi-Fi
+// off/on can schedule again even when the name did not change.
 // The base delay only stops the monitor from queueing a second job before
 // this one is marked running; a failure replaces it with the backoff delay.
 // The wait itself is outside the job, so s.op is not held between attempts.
@@ -241,6 +243,11 @@ func (s *Server) applyProxyInterfaceObservation(observed proxyInterfaceObservati
 		s.mu.Lock()
 		s.safety.monitorError = reason
 		s.proxyNetworkLost = true
+		// Wi-Fi off/on and an SSID change often keep the interface name.
+		// A spent budget must not block the same name when it returns.
+		s.proxyNetworkAttempts = 0
+		s.proxyNetworkName = ""
+		s.proxyNetworkRetry = time.Time{}
 		// Only this missing-uplink outage is resolved by the bound interface
 		// returning while the VM is stopped.
 		s.proxyInterfaceLost, s.proxyInterfaceError = true, reason
@@ -462,10 +469,23 @@ func (s *Server) rebindAppliedEgress() error {
 	if p.Selected == "" || p.Endpoint() != cfg.ProxyURL || p.Revision != cfg.ProxyRevision {
 		return nil
 	}
-	return s.rebindProxyInterface()
+	return s.rebindProxy(false)
 }
 
-func (s *Server) rebindProxyInterface() (returned error) {
+func (s *Server) rebindProxyInterface() error {
+	return s.rebindProxy(true)
+}
+
+const proxyRebindStoppedNext = "自动重试已停止，请手动重新检测或切换节点。"
+
+func (s *Server) rebindProxy(countAutomatic bool) (returned error) {
+	s.mu.Lock()
+	savedAttempts := s.proxyNetworkAttempts
+	savedName := s.proxyNetworkName
+	savedRetry := s.proxyNetworkRetry
+	savedLost := s.proxyNetworkLost
+	savedError := s.safety.monitorError
+	s.mu.Unlock()
 	s.invalidateProxyBindingCheck()
 	defer func() {
 		s.invalidateProxyBindingCheck()
@@ -475,6 +495,16 @@ func (s *Server) rebindProxyInterface() (returned error) {
 		if returned == nil {
 			s.clearProxyNetworkOutageLocked()
 			s.safety.monitorError = ""
+			return
+		}
+		// A saved NIC choice calls this directly. That failure is the user's
+		// result and must not spend or reset the monitor's attempt budget.
+		if !countAutomatic {
+			s.proxyNetworkAttempts = savedAttempts
+			s.proxyNetworkName = savedName
+			s.proxyNetworkRetry = savedRetry
+			s.proxyNetworkLost = savedLost
+			s.safety.monitorError = savedError
 			return
 		}
 		// Keep the outage pending even if the restored uplink has the same
@@ -490,18 +520,14 @@ func (s *Server) rebindProxyInterface() (returned error) {
 		next := "连接恢复后会自动重试，也可手动重新检测。"
 		if s.proxyNetworkAttempts >= proxyRebindMaxAttempts {
 			s.proxyNetworkRetry = time.Time{}
-			next = "自动重试已停止，请手动重新检测或切换节点。"
+			next = proxyRebindStoppedNext
 			diagnostics.Log("warn", "proxy", fmt.Sprintf("代理网卡重绑已连续失败 %d 次，停止自动重启", s.proxyNetworkAttempts))
 		} else {
 			delay := proxyRebindDelay(s.proxyNetworkAttempts)
 			s.proxyNetworkRetry = time.Now().Add(delay)
 			diagnostics.Log("warn", "proxy", fmt.Sprintf("代理网卡重绑第 %d 次失败，%s 后重试", s.proxyNetworkAttempts, delay))
 		}
-		shown := diagnostics.Redact(usererror.Display("恢复代理连接", returned, next).Error())
-		if s.proxyNetworkAttempts >= proxyRebindMaxAttempts && shown == diagnostics.Redact(returned.Error()) {
-			shown += "；" + next
-		}
-		s.safety.monitorError = shown
+		s.safety.monitorError = diagnostics.Redact(usererror.Display("恢复代理连接", returned, next).Error())
 	}()
 	s.setMessage("正在识别物理网卡并重新绑定代理…")
 	cfg, err := loadConfig(s.configPath)

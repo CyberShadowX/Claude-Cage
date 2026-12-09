@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -62,12 +63,13 @@ func TestWaitForCoreReadyHonorsContext(t *testing.T) {
 	}
 }
 
-func TestStopDarwinServiceWaitsForPortRelease(t *testing.T) {
+func TestStopDarwinServiceWaitsOnlyForItsOwnProcess(t *testing.T) {
 	profile := t.TempDir()
 	held, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer held.Close()
 	port := held.Addr().(*net.TCPAddr).Port
 	if err := os.MkdirAll(Dir(profile), 0700); err != nil {
 		t.Fatal(err)
@@ -76,50 +78,52 @@ func TestStopDarwinServiceWaitsForPortRelease(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(Dir(profile), "config.yaml"), config, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if configuredMixedPort(profile) != port {
-		t.Fatalf("configured port = %d, want %d", configuredMixedPort(profile), port)
-	}
 
-	err = stopDarwinService(profile, func() error { return errors.New("bootout failed") })
-	if err == nil || err.Error() != "未能停止 Cage 专属代理进程" || errors.Is(err, errProxyPortReleasing) {
+	err = stopDarwinService(profile, func() error { return errors.New("bootout failed") }, func() bool { return true })
+	if err == nil || err.Error() != "未能停止 Cage 专属代理进程" {
 		t.Fatalf("bootout failure: %v", err)
 	}
 
-	done := make(chan error, 1)
-	go func() { done <- stopDarwinService(profile, func() error { return nil }) }()
-	select {
-	case err := <-done:
-		t.Fatalf("returned before the port was released: %v", err)
-	case <-time.After(120 * time.Millisecond):
-	}
-	if err := held.Close(); err != nil {
+	start := time.Now()
+	if err := stopDarwinService(profile, func() error { return nil }, func() bool { return false }); err != nil {
 		t.Fatal(err)
 	}
+	if time.Since(start) > 150*time.Millisecond {
+		t.Fatal("a foreign listener was treated as our core still exiting")
+	}
+
+	alive := true
+	done := make(chan error, 1)
+	go func() {
+		done <- stopDarwinService(profile, func() error { return nil }, func() bool { return alive })
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("returned while our process still held the port: %v", err)
+	case <-time.After(120 * time.Millisecond):
+	}
+	alive = false
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("port release was not observed")
+	case <-time.After(time.Second):
+		t.Fatal("did not return after our process exited")
 	}
-	if err := stopDarwinService(profile, func() error { return nil }); err != nil {
-		t.Fatal(err)
-	}
+
+	waitWhileOwnProcessHoldsPort(port, 80*time.Millisecond, func() bool { return true })
 }
 
-func TestWaitForProxyPortReleaseTimesOut(t *testing.T) {
-	held, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+func TestLaunchdJobPID(t *testing.T) {
+	sample := "gui/501/local.example = {\n\tpid = 4242\n\tstate = running\n}\n"
+	if launchdJobPID(sample) != 4242 {
+		t.Fatalf("pid = %d", launchdJobPID(sample))
 	}
-	defer held.Close()
-	port := held.Addr().(*net.TCPAddr).Port
-	err = waitForProxyPortRelease(port, 80*time.Millisecond)
-	if !errors.Is(err, errProxyPortReleasing) {
-		t.Fatal(err)
+	if launchdJobPID("pid = 1\n") != 0 || launchdJobPID("state = running\n") != 0 {
+		t.Fatal("accepted a missing or implausible pid")
 	}
-	if err := waitForProxyPortRelease(0, time.Second); err != nil {
-		t.Fatal(err)
+	if runtimeGOOS := runtime.GOOS; runtimeGOOS != "windows" && (!processAlive(os.Getpid()) || processAlive(0)) {
+		t.Fatal("process liveness check mismatched this process")
 	}
 }
