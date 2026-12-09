@@ -211,45 +211,66 @@ test("headed phone browser avoids HeadlessChrome, DevTools mobile emulation, and
   assert.equal(displayClosed, true);
 });
 
-test("headless fallback strips HeadlessChrome without forging Mobile Safari", async t => {
-  const directory = await mkdtemp(join(tmpdir(), "cage-phone-fallback-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const calls = [];
-  const phone = new PhoneBrowser({
-    binary: "/fake/chromium",
-    directory,
-    pipeFactory: () => {
-      let closedResolve;
-      const closed = new Promise(resolve => { closedResolve = resolve; });
-      return {
-        closed,
-        async send(method, params = {}) {
-          calls.push({ method, params });
-          switch (method) {
-            case "Target.getTargets":
-              return { targetInfos: [{ targetId: "page-1", type: "page", url: "about:blank" }] };
-            case "Target.attachToTarget":
-              return { sessionId: "session-1" };
-            case "Browser.getVersion":
-              return { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/136.0.0.0 Safari/537.36" };
-            default:
-              return {};
-          }
-        },
-        async close() { closedResolve(); },
-      };
-    },
+for (const haveMetadata of [true, false]) {
+  test(haveMetadata ? "headless fallback preserves native Client Hints" : "headless fallback skips partial identity changes", async t => {
+    const metadata = {
+      brands: [{ brand: "Chromium", version: "136" }],
+      fullVersionList: [{ brand: "Chromium", version: "136.0.1234.1" }],
+      fullVersion: "136.0.1234.1", platform: "Linux", platformVersion: "6.1.0",
+      architecture: "x86", bitness: "64", model: "", mobile: false, wow64: false,
+      formFactors: ["Desktop"],
+    };
+    const directory = await mkdtemp(join(tmpdir(), "cage-phone-fallback-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const calls = [];
+    const phone = new PhoneBrowser({
+      binary: "/fake/chromium",
+      directory,
+      pipeFactory: () => {
+        let closedResolve;
+        const closed = new Promise(resolve => { closedResolve = resolve; });
+        return {
+          closed,
+          async send(method, params = {}, session) {
+            calls.push({ method, params });
+            switch (method) {
+              case "Target.getTargets":
+                return { targetInfos: [{ targetId: "page-1", type: "page", url: "about:blank" }] };
+              case "Target.createTarget":
+                assert.equal(params.url, "chrome://version/");
+                return haveMetadata ? { targetId: "hints-target" } : {};
+              case "Target.attachToTarget":
+                return { sessionId: params.targetId === "hints-target" ? "hints-session" : "session-1" };
+              case "Runtime.evaluate":
+                if (session === "hints-session") return { result: { value: metadata } };
+                return {};
+              case "Browser.getVersion":
+                return { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/136.0.0.0 Safari/537.36" };
+              default:
+                return {};
+            }
+          },
+          async close() { closedResolve(); },
+        };
+      },
+    });
+    t.after(() => phone.dispose());
+    const id = randomUUID();
+    await phone.run("open", { id, profile: "d".repeat(64), width: 390, height: 750 });
+    const uaCall = calls.find(c => c.method === "Emulation.setUserAgentOverride");
+    if (!haveMetadata) {
+      assert.equal(uaCall, undefined);
+      return;
+    }
+    assert.deepEqual(uaCall?.params.userAgentMetadata, metadata);
+    assert.ok(calls.some(c => c.method === "Target.closeTarget" && c.params.targetId === "hints-target"));
+    assert.ok(uaCall);
+    assert.equal(uaCall.params.userAgent.includes("HeadlessChrome"), false);
+    assert.equal(uaCall.params.userAgent.includes("Mobile Safari"), false);
+    assert.equal(uaCall.params.userAgent.includes("Chrome/136.0.0.0"), true);
+    assert.equal(uaCall.params.userAgentMetadata.mobile, false);
   });
-  t.after(() => phone.dispose());
-  const id = randomUUID();
-  await phone.run("open", { id, profile: "d".repeat(64), width: 390, height: 750 });
-  const uaCall = calls.find(c => c.method === "Emulation.setUserAgentOverride");
-  assert.ok(uaCall);
-  assert.equal(uaCall.params.userAgent.includes("HeadlessChrome"), false);
-  assert.equal(uaCall.params.userAgent.includes("Mobile Safari"), false);
-  assert.equal(uaCall.params.userAgent.includes("Chrome/136.0.0.0"), true);
-  assert.equal(uaCall.params.userAgentMetadata.mobile, false);
-});
+}
 
 // CAGE_TEST_CHROMIUM points at an installed, sandboxed Chromium. Only the
 // fixture hostname is mapped to loopback; Chromium uses the production SOCKS

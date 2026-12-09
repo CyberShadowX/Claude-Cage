@@ -45,6 +45,9 @@ func TestGuestVersionSnapshotFiltersCodeServerOutput(t *testing.T) {
 	const mockTools = `
 import subprocess,sys
 def run(args, **kwargs):
+    if args[0] == 'claude':
+        assert args == ['claude', '--version']
+        return subprocess.CompletedProcess(args, int(sys.argv[2]), sys.argv[3])
     if args[0] == 'code-server':
         assert args == ['code-server', '--version', '--config', '/dev/null']
         return subprocess.CompletedProcess(args, int(sys.argv[2]), sys.argv[1])
@@ -54,6 +57,7 @@ subprocess.run = run
 `
 	const notice = "[2026-11-16T00:00:00.000Z] info  Wrote default config file to /home/guest/.config/code-server/config.yaml"
 	const version = "4.145.0 2cb3ad3e258891fbb51001ba465c2348d5021644 with Code 1.145.0"
+	const claudeVersion = "2.1.3 (Claude Code)"
 	for _, test := range []struct{ name, output, status, want string }{
 		{"first run", notice + "\n" + version + "\n", "0", version},
 		{"later run", version + "\n", "0", version},
@@ -61,7 +65,7 @@ subprocess.run = run
 		{"failed command", version + "\n", "1", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			output, err := exec.Command(python, "-c", mockTools+script, test.output, test.status).CombinedOutput()
+			output, err := exec.Command(python, "-c", mockTools+script, test.output, test.status, strings.ReplaceAll(test.output, version, claudeVersion)).CombinedOutput()
 			if err != nil {
 				t.Fatalf("version probe: %v\n%s", err, output)
 			}
@@ -71,6 +75,13 @@ subprocess.run = run
 			}
 			if snapshot.Tools["code_server"] != test.want || snapshot.Tools["git"] != "other tool version" {
 				t.Fatalf("unexpected versions: %v", snapshot.Tools)
+			}
+			wantClaude := ""
+			if test.want != "" {
+				wantClaude = claudeVersion
+			}
+			if snapshot.Tools["claude"] != wantClaude {
+				t.Fatalf("Claude Code version got %q want %q", snapshot.Tools["claude"], wantClaude)
 			}
 		})
 	}

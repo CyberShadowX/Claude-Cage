@@ -154,6 +154,8 @@ LogNamespace=services
 # Let the controller close Chromium and flush its tabs and profile before
 # systemd terminates any remaining child processes.
 KillMode=mixed
+MemoryAccounting=yes
+OOMPolicy=kill
 Restart=on-failure
 RestartSec=2
 UNIT

@@ -225,3 +225,24 @@ Cage 不自动读取主机上的 Claude 登录。请在 Cage 终端运行 `claud
 在 [GitHub Issues](https://github.com/Lee-xeo/Claude-Cage/issues) 提供 Cage 版本、操作系统版本、处理器架构、操作步骤、期望结果、实际错误及发生阶段。可以附裁剪后的状态截图或经过检查的诊断包。
 
 不要上传整个 `~/.claude-cage/`、完整代理配置、订阅链接、账户令牌、授权 URL、项目内容或未检查的诊断输出。网络报告可能包含出口 IP，截图也可能包含项目路径，分享前请按需要遮盖。涉及凭据泄露或隔离绕过的问题，请先使用仓库提供的私密安全报告入口。
+
+
+### 内置浏览器可执行文件
+
+客体管理员可以在 `/etc/workbench/browser-executable` 中写入一行 Chromium 兼容浏览器的绝对路径。配置文件由 root 所有，组和其他用户无写权限。配置文件须是普通文件，目标程序须能由 `cage-browser` 用户执行。重启 Cage 环境后，内置浏览器和独立浏览器会话使用该程序。删除配置文件可恢复使用发行版 Chromium。路径失效时，服务记录警告并启动发行版 Chromium。
+
+### 浏览器内存和服务恢复
+
+浏览器进程组被 cgroup 判定为 OOM 时，systemd 会结束该进程组并重启浏览器服务。管理员可在 Linux 客体内用 `sudo systemctl edit browser-session.service` 按实测浏览器占用和客体可用内存设置单位级上限。以下数值只用于展示写法。
+
+```ini
+[Service]
+MemoryMax=3G
+MemorySwapMax=256M
+```
+
+重启浏览器服务后上限生效。遇到 OOM 时可在客体用 `journalctl -u browser-session.service` 核对退出和重启记录，打开的页面可能需要重载。
+
+### 检查 Claude Code 可用性
+
+在工作台的版本面板刷新信息。环境工具检查会运行 `claude --version`。版本命令执行失败或无有效版本时，Claude Code 显示为不可用。

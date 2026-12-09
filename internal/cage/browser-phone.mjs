@@ -1,6 +1,8 @@
 // One displayed page and private debugging pipe per active phone browser.
 // The desktop process, its targets and its profile are never attached here.
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import { browserProcessEnvironment, defaultBrowserExecutable } from "./browser-launch.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -123,13 +125,62 @@ function dimensions({ width, height }) {
   return { width, height };
 }
 
+async function headlessDesktopIdentity(pipe) {
+  let probeTarget;
+  try {
+    const { userAgent } = await pipe.send("Browser.getVersion");
+    if (typeof userAgent !== "string" || !userAgent.includes("HeadlessChrome/")) return null;
+
+    // A fresh about:blank has no Client Hints API. Read native metadata on a
+    // temporary Chromium-internal page before the first website navigation.
+    const { targetId } = await pipe.send("Target.createTarget", {
+      url: "chrome://version/",
+      background: true,
+    });
+    if (!targetId) return null;
+    probeTarget = targetId;
+    const { sessionId } = await pipe.send("Target.attachToTarget", { targetId, flatten: true });
+    if (!sessionId) return null;
+    const expression = `(async () => {
+      const hints = navigator.userAgentData;
+      if (location.href !== "chrome://version/" || !hints) return null;
+      const { uaFullVersion: fullVersion, ...metadata } = await hints.getHighEntropyValues([
+        "architecture", "bitness", "fullVersionList", "model", "platformVersion",
+        "wow64", "formFactors", "uaFullVersion",
+      ]);
+      return { ...metadata, ...hints.toJSON(), fullVersion };
+    })()`;
+    const deadline = Date.now() + 1000;
+    do {
+      const { result } = await pipe.send("Runtime.evaluate", {
+        expression, awaitPromise: true, returnByValue: true,
+      }, sessionId);
+      const metadata = result?.value;
+      if (metadata?.brands?.length && metadata.fullVersionList?.length &&
+          typeof metadata.mobile === "boolean" &&
+          ["architecture", "model", "platform", "platformVersion"].every(key => typeof metadata[key] === "string")) {
+        return {
+          userAgent: userAgent.replace(/HeadlessChrome\//g, "Chrome/"),
+          userAgentMetadata: metadata,
+        };
+      }
+      await delay(40);
+    } while (Date.now() < deadline);
+  } catch {
+    // Keep Chromium's complete native identity if the probe cannot run.
+  } finally {
+    if (probeTarget) await pipe.send("Target.closeTarget", { targetId: probeTarget }).catch(() => {});
+  }
+  return null;
+}
+
 class BrowserPipe {
   constructor(binary, args, env) {
     this.calls = new Map();
     this.sequence = 0;
     this.process = spawn(binary, args, {
       stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
-      ...(env ? { env } : {}),
+      env: browserProcessEnvironment(env),
     });
     this.closed = new Promise(resolve => this.process.once("close", resolve));
     let buffered = [];
@@ -215,7 +266,7 @@ async function saveLanguage(profile, language) {
 }
 
 export class PhoneBrowser {
-  constructor({ binary = "/usr/bin/chromium", directory = "/home/cage-browser/phone-profiles",
+  constructor({ binary = defaultBrowserExecutable, directory = "/home/cage-browser/phone-profiles",
                 language = process.env.BROWSER_LANG || "en-US", connect, pipeFactory,
                 xserver = process.platform === "linux" ? "/usr/bin/Xtigervnc" : "",
                 displayFactory, maxSessions = maxPhoneBrowsers } = {}) {
@@ -369,21 +420,13 @@ export class PhoneBrowser {
         if (src === sessionId && method === "Page.javascriptDialogOpening")
           void s.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => {});
       };
+      if (!display) {
+        const identity = await headlessDesktopIdentity(pipe);
+        if (identity) await s.send("Emulation.setUserAgentOverride", identity).catch(() => {});
+      }
       await pipe.send("Target.setDiscoverTargets", { discover: true });
       await pipe.send("Browser.setDownloadBehavior", { behavior: "deny" });
       await s.send("Page.enable");
-      if (!display) {
-        // Headless fallback only: remove HeadlessChrome from UA while keeping desktop Client Hints coherent.
-        const { userAgent } = await pipe.send("Browser.getVersion");
-        if (typeof userAgent === "string" && userAgent.includes("HeadlessChrome/")) {
-          const platform = process.platform === "darwin" ? "macOS" : process.platform === "win32" ? "Windows" : "Linux";
-          const architecture = process.arch === "arm64" ? "arm" : "x86";
-          await s.send("Emulation.setUserAgentOverride", {
-            userAgent: userAgent.replace(/HeadlessChrome\//g, "Chrome/"),
-            userAgentMetadata: { platform, platformVersion: "", architecture, model: "", mobile: false, formFactors: ["Desktop"] },
-          });
-        }
-      }
       await s.send("Page.setInterceptFileChooserDialog", { enabled: true });
       await this.resize(s, size);
       if (url) await s.send("Page.navigate", { url });
