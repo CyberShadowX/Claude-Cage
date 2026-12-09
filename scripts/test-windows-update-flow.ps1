@@ -59,15 +59,19 @@ function Start-Fixture([string]$Executable, [string]$Profile, [string[]]$Argumen
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     return [Diagnostics.Process]::Start($start)
 }
-function Open-RegistrationKey([System.Security.AccessControl.RegistryRights]$Rights) {
+function Open-RegistrationKey([System.Security.AccessControl.RegistryRights]$Rights, [switch]$Writable) {
+    # SetAccessControl rejects a key opened without ReadWriteSubTree, even when
+    # the access mask includes ChangePermissions. Do not also request SetValue:
+    # the deny rule below must still leave this handle open for unlock.
+    $check = if ($Writable) { [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree } else { [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadSubTree }
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
-        'Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeCage', $Rights)
+        'Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeCage', $check, $Rights)
     if ($null -eq $key) { throw 'The fixture uninstall key is missing.' }
     return $key
 }
 function Lock-RegistrationValues {
-    $rights = [System.Security.AccessControl.RegistryRights]::ReadKey -bor [System.Security.AccessControl.RegistryRights]::ChangePermissions
-    $key = Open-RegistrationKey $rights
+    $rights = [System.Security.AccessControl.RegistryRights]::ReadPermissions -bor [System.Security.AccessControl.RegistryRights]::ChangePermissions
+    $key = Open-RegistrationKey $rights -Writable
     try {
         $acl = $key.GetAccessControl()
         $rule = [System.Security.AccessControl.RegistryAccessRule]::new(
@@ -82,8 +86,8 @@ function Lock-RegistrationValues {
 }
 function Unlock-RegistrationValues {
     if (!(Test-Path -LiteralPath $registration)) { return }
-    $rights = [System.Security.AccessControl.RegistryRights]::ReadKey -bor [System.Security.AccessControl.RegistryRights]::ChangePermissions
-    $key = Open-RegistrationKey $rights
+    $rights = [System.Security.AccessControl.RegistryRights]::ReadPermissions -bor [System.Security.AccessControl.RegistryRights]::ChangePermissions
+    $key = Open-RegistrationKey $rights -Writable
     try {
         $acl = $key.GetAccessControl()
         $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
