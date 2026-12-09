@@ -498,6 +498,7 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 			if err := normalizeWebSocket(config); err != nil {
 				return nil, fmt.Errorf("节点 %q：%w", n.Name, err)
 			}
+			defaultRealityClientHello(config)
 			originals[n.ID] = config
 			if via, overridden := dialers[n.ID]; overridden {
 				config = maps.Clone(config)
