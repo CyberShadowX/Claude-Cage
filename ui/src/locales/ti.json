@@ -96,6 +96,7 @@
   "Linux 虚拟显示": "ቨርቹዋል ስክሪን Linux",
   "Mac 快捷键": "ኣቋራጭ መፍትሕታት Mac",
   "QEMU VirGL + DRI3（实验性，需要宿主 GPU）": "QEMU VirGL + DRI3 (ፈተነ፣ GPU ቀንዲ ኮምፒዩተር የድሊ)",
+  "QEMU Venus（实验性，需要宿主 Vulkan 支持）": "QEMU Venus (ፈተነ፣ ኣብ ኣአንጋዲ Vulkan ደገፍ የድሊ)",
   "SSH · 云端运行": "SSH · ኣብ ደበና ይሰርሕ",
   "SSH 用户名": "ስም ተጠቃሚ SSH",
   "SSH 登录方式": "ኣገባብ ምእታው SSH",

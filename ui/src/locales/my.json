@@ -95,6 +95,7 @@
   "Linux 虚拟显示": "Linux virtual မျက်နှာပြင်",
   "Mac 快捷键": "Mac ဖြတ်လမ်းခလုတ်များ",
   "QEMU VirGL + DRI3（实验性，需要宿主 GPU）": "QEMU VirGL + DRI3 (စမ်းသပ်ဆဲ၊ Host GPU လိုအပ်သည်)",
+  "QEMU Venus（实验性，需要宿主 Vulkan 支持）": "QEMU Venus (စမ်းသပ်ဆဲ၊ host တွင် Vulkan ပံ့ပိုးမှု လိုအပ်သည်)",
   "SSH · 云端运行": "SSH · Cloud တွင် လည်ပတ်ခြင်း",
   "SSH 主机": "SSH host",
   "SSH 用户名": "SSH အသုံးပြုသူအမည်",

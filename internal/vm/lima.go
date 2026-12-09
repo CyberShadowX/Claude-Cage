@@ -411,10 +411,10 @@ func (l *Lima) Create(ctx context.Context, name, template string, s Settings, lo
 			}
 			if profile != nil && profile.GPUBackend == "venus" {
 				if template != "template:debian-13" {
-					return errors.New("Venus currently requires the Debian 13 template with the full Linux kernel")
+					return errors.New("Venus 目前仅支持使用完整 Linux 内核的 Debian 13 模板")
 				}
 				if tmpl.Config.OS != nil && *tmpl.Config.OS != limatype.LINUX {
-					return errors.New("Venus requires a Linux QEMU guest")
+					return errors.New("Venus 需要 Linux QEMU 客机")
 				}
 				arch := limatype.X8664
 				if tmpl.Config.Arch != nil {

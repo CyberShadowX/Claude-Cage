@@ -500,7 +500,7 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
 	var guestPAT bool
 	if venus {
 		if *y.OS != limatype.LINUX || len(args) != 0 {
-			return "", nil, errors.New("Venus requires a Linux guest and a QEMU executable without argument overrides")
+			return "", nil, errors.New("Venus 需要 Linux 客机，且不能覆盖 QEMU 默认参数")
 		}
 		venusNode, guestPAT, err = checkVenusHost(ctx, exe, *y.Arch)
 		if err != nil {

@@ -95,6 +95,7 @@
   "Linux 虚拟显示": "نمایشگر مجازی Linux",
   "Mac 快捷键": "کلیدهای میانبر Mac",
   "QEMU VirGL + DRI3（实验性，需要宿主 GPU）": "QEMU VirGL + DRI3 (تجربی، به GPU میزبان نیاز دارد)",
+  "QEMU Venus（实验性，需要宿主 Vulkan 支持）": "QEMU Venus (آزمایشی، نیازمند پشتیبانی Vulkan در میزبان)",
   "SSH · 云端运行": "SSH · اجرا در ابر",
   "SSH 主机": "میزبان SSH",
   "SSH 用户名": "نام کاربری SSH",

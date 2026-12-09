@@ -74,6 +74,15 @@ func TestLiteralOptionsDoNotChangeShellGrammar(t *testing.T) {
 }
 
 func TestVirGLSetupRefreshesIndexesOnlyWhenPackagesMissing(t *testing.T) {
+	testGraphicsSetup(t, "virgl", []string{"libgl1-mesa-dri", "libegl1", "mesa-vulkan-drivers"})
+}
+
+func TestVenusSetupRefreshesIndexesAndGivesBrowserRenderAccess(t *testing.T) {
+	testGraphicsSetup(t, "venus", []string{"mesa-vulkan-drivers", "vulkan-tools"})
+}
+
+func testGraphicsSetup(t *testing.T, backend string, packages []string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the profile script runs only in the Linux guest")
 	}
@@ -81,14 +90,14 @@ func TestVirGLSetupRefreshesIndexesOnlyWhenPackagesMissing(t *testing.T) {
 	if err != nil {
 		t.Skip("bash unavailable")
 	}
-	p, err := New(Options{Username: "alex", BrowserUsername: "web", GPUBackend: "virgl", GraphicsBackend: "opengl"})
+	p, err := New(Options{Username: "alex", BrowserUsername: "web", GPUBackend: backend})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rendered := p.Linux("# New website passwords belong to the host vault. Keep existing browser data.")
-	virgl, _, ok := strings.Cut(rendered, "\n# New website passwords belong to the host vault.")
-	if !ok || !strings.Contains(virgl, "# CAGE_VIRGL_SETUP") {
-		t.Fatalf("VirGL setup block not rendered: %s", rendered)
+	setup, _, ok := strings.Cut(rendered, "\n# New website passwords belong to the host vault.")
+	if !ok || !strings.Contains(setup, "# CAGE_"+strings.ToUpper(backend)+"_SETUP") {
+		t.Fatalf("%s setup block not rendered: %s", backend, rendered)
 	}
 
 	hostTools := []string{"cat", "env", "find", "grep", "sh", "sleep", "test"}
@@ -112,6 +121,12 @@ func TestVirGLSetupRefreshesIndexesOnlyWhenPackagesMissing(t *testing.T) {
 			if err := os.MkdirAll(lists, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Symlink(os.DevNull, filepath.Join(dir, "renderD128")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "virtio0"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			for name, contents := range map[string]string{
 				"security_Packages.lz4": "",
 				"archive_Packages":      "package index",
@@ -131,8 +146,23 @@ func TestVirGLSetupRefreshesIndexesOnlyWhenPackagesMissing(t *testing.T) {
 				"Xtigervnc": `echo "  -rendernode path"`,
 				"stat":      `echo render`,
 				"getent":    `exit 0`,
-				"usermod":   `exit 0`,
-				"sudo":      `if [ "${1:-}" = -u ]; then shift 2; fi; exec "$@"`,
+				"usermod":   `printf '%s\n' "$*" >> "$FIXTURE/groups"`,
+				"sudo":      `if [ "${1:-}" = -u ]; then export RUN_AS="$2"; shift 2; fi; exec "$@"`,
+				"udevadm":   `test "$*" = 'settle --timeout=10'`,
+				"readlink": `case "$2" in
+  /sys/class/drm/renderD128/device) printf '%s\n' /fixture/pci;;
+  "$FIXTURE/virtio0") printf '%s\n' /fixture/pci/virtio0;;
+  *) exit 1;;
+esac`,
+				"timeout": `test "$1" = 20s || exit 95; shift; exec "$@"`,
+				"vulkaninfo": `test "$RUN_AS" = alex || exit 95
+test "$VK_DRIVER_FILES" = /dev/null || exit 95
+printf '%s\n' DRIVER_ID_MESA_VENUS PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+i=0
+while [ "$i" -lt 4096 ]; do
+  printf '%s\n' 'additional device information'
+  i=$((i + 1))
+done`,
 				"dpkg": `[ "${1:-}" = --print-architecture ]
 printf 'amd64\n'`,
 				"dpkg-query": `pkg=""
@@ -159,14 +189,14 @@ case "$MODE" in
     exit 0;;
   multiarch-installed)
     render_entry amd64 'install ok installed'
-    if [ "$pkg" = libegl1 ]; then
+    if [ "$pkg" = "$CHECK_PACKAGE" ]; then
       # 分开写入两条记录，让测试覆盖读取方在第二次写入前关闭管道的情况。
       sleep 0.2
       render_entry i386 'install ok installed'
     fi
     exit 0;;
   foreign-arch-only)
-    if [ "$pkg" = libgl1-mesa-dri ]; then
+    if [ "$pkg" = "$CHECK_PACKAGE" ]; then
       render_entry amd64 'deinstall ok config-files'
       render_entry i386 'install ok installed'
       exit 0
@@ -174,7 +204,7 @@ case "$MODE" in
     render_entry amd64 'install ok installed'
     exit 0;;
   *)
-    if [ "$pkg" != mesa-vulkan-drivers ]; then
+    if [ "$pkg" != "$CHECK_PACKAGE" ]; then
       render_entry amd64 'install ok installed'
       exit 0
     fi
@@ -191,6 +221,10 @@ for arg in "$@"; do
   esac
 done
 printf '%s:%s\n' "$action" "$*" >> "$FIXTURE/requests"
+case " $* " in
+  *' -o DPkg::Lock::Timeout=60 '*) ;;
+  *) exit 94;;
+esac
 case "$action" in
   update)
     has_pre_invoke=0
@@ -239,9 +273,12 @@ esac`,
 				}
 			}
 
-			script := virgl
+			script := setup
 			script = strings.ReplaceAll(script, "/usr/bin/Xtigervnc", `"$FIXTURE/bin/Xtigervnc"`)
 			script = strings.ReplaceAll(script, "/dev/dri/renderD128", "/dev/null")
+			script = strings.ReplaceAll(script, "/dev/dri/renderD*", `"$FIXTURE"/renderD*`)
+			script = strings.ReplaceAll(script, "/sys/bus/virtio/drivers/virtio_gpu/virtio*", `"$FIXTURE"/virtio*`)
+			script = strings.ReplaceAll(script, "/usr/share/vulkan/icd.d/virtio_icd.json", "/dev/null")
 			script = strings.ReplaceAll(script, "/var/lib/apt/lists", `"$FIXTURE/lists"`)
 
 			cmd := exec.Command(bash, "-s")
@@ -249,12 +286,19 @@ esac`,
 				"PATH=" + bin,
 				"FIXTURE=" + dir,
 				"MODE=" + mode,
+				"CHECK_PACKAGE=" + packages[len(packages)-1],
 				"CAGE_APT_CONFIG=" + filepath.Join(dir, "apt.conf"),
 			}
 			cmd.Stdin = strings.NewReader("set -euo pipefail\n" + script + "\nprintf 'AFTER_STEP\\n'\n")
 			out, err := cmd.CombinedOutput()
 			requestsBytes, _ := os.ReadFile(filepath.Join(dir, "requests"))
 			requests := strings.TrimSpace(string(requestsBytes))
+			if err == nil {
+				groups, readErr := os.ReadFile(filepath.Join(dir, "groups"))
+				if readErr != nil || string(groups) != "-a -G render alex\n-a -G render web\n" {
+					t.Fatalf("expected render access for work and browser accounts: %q, %v", groups, readErr)
+				}
+			}
 
 			switch mode {
 			case "all-installed", "multiarch-installed":
@@ -262,20 +306,20 @@ esac`,
 					t.Fatalf("unexpected error: %v\n%s", err, out)
 				}
 				if requests != "" {
-					t.Fatalf("apt-get should not run when native VirGL packages are already installed, got:\n%s", requests)
+					t.Fatalf("apt-get should not run when native %s packages are already installed, got:\n%s", backend, requests)
 				}
 				if !strings.Contains(string(out), "AFTER_STEP") {
 					t.Fatalf("trailing stdin line did not run:\n%s", out)
 				}
 			case "missing-package", "foreign-arch-only":
 				if err != nil {
-					t.Fatalf("virGL setup failed: %v\noutput:\n%s\nrequests:\n%s", err, out, requests)
+					t.Fatalf("%s setup failed: %v\noutput:\n%s\nrequests:\n%s", backend, err, out, requests)
 				}
 				lines := strings.Split(requests, "\n")
 				if len(lines) != 2 || !strings.HasPrefix(lines[0], "update:") || !strings.HasPrefix(lines[1], "install:") {
 					t.Fatalf("expected update then install, got:\n%s", requests)
 				}
-				for _, pkg := range []string{"libgl1-mesa-dri", "libegl1", "mesa-vulkan-drivers"} {
+				for _, pkg := range packages {
 					if !strings.Contains(lines[1], pkg) {
 						t.Fatalf("install missing %q: %s", pkg, lines[1])
 					}

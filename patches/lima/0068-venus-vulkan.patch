@@ -1,0 +1,278 @@
+Subject: [PATCH] qemu: add opt-in Venus Vulkan for Linux guests
+
+diff --git a/pkg/driver/qemu/qemu.go b/pkg/driver/qemu/qemu.go
+index f57ff2a5..688170ac 100644
+--- a/pkg/driver/qemu/qemu.go
++++ b/pkg/driver/qemu/qemu.go
+@@ -495,6 +495,18 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
+ 	if err != nil {
+ 		return "", nil, err
+ 	}
++	venus := *y.Video.Display == VenusDisplay
++	var venusNode string
++	var guestPAT bool
++	if venus {
++		if *y.OS != limatype.LINUX || len(args) != 0 {
++			return "", nil, errors.New("Venus 需要 Linux 客机，且不能覆盖 QEMU 默认参数")
++		}
++		venusNode, guestPAT, err = checkVenusHost(ctx, exe, *y.Arch)
++		if err != nil {
++			return "", nil, err
++		}
++	}
+ 
+ 	features, err := inspectFeatures(ctx, exe, qemuMachine(*y.Arch))
+ 	if err != nil {
+@@ -542,7 +554,7 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
+ 		args = append(args, "-device", virtioBalloonDeviceArg)
+ 	}
+ 
+-	if *y.MountType == limatype.VIRTIOFS {
++	if *y.MountType == limatype.VIRTIOFS && !venus {
+ 		args = appendArgsIfNoConflict(args, "-object",
+ 			fmt.Sprintf("memory-backend-file,id=virtiofs-shm,size=%s,mem-path=/dev/shm,share=on", strconv.Itoa(int(memBytes))))
+ 		args = appendArgsIfNoConflict(args, "-numa", "node,memdev=virtiofs-shm")
+@@ -590,7 +602,11 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
+ 			args = append(args, "-global", "ICH9-LPC.disable_s3=1")
+ 			args = append(args, "-global", "ICH9-LPC.disable_s4=1")
+ 		default:
+-			args = appendQ35Machine(args, accel)
++			if venus {
++				args = append(args, venusMachineArgs(guestPAT, memBytes)...)
++			} else {
++				args = appendQ35Machine(args, accel)
++			}
+ 		}
+ 	case limatype.AARCH64:
+ 		machine := "virt,accel=" + accel
+@@ -952,6 +968,9 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
+ 	}
+ 	if *y.Video.Display != "" {
+ 		display := *y.Video.Display
++		if venus {
++			display = venusDisplayArg(venusNode)
++		}
+ 		if display == "vnc" {
+ 			display += "=" + *y.Video.VNC.Display
+ 			display += ",password=on"
+@@ -962,7 +981,11 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
+ 	}
+ 
+ 	if *y.Video.Display != "none" {
+-		args = append(args, "-device", graphicsDevice(string(*y.Arch), *y.OS == limatype.WINDOWS, *y.Video.Display == "egl-headless"))
++		if venus {
++			args = append(args, "-vga", "none", "-device", venusDevice)
++		} else {
++			args = append(args, "-device", graphicsDevice(string(*y.Arch), *y.OS == limatype.WINDOWS, *y.Video.Display == "egl-headless"))
++		}
+ 		args = append(args, "-device", "virtio-keyboard-pci")
+ 		args = append(args, "-device", "virtio-"+input+"-pci")
+ 	} else {
+diff --git a/pkg/driver/qemu/venus.go b/pkg/driver/qemu/venus.go
+new file mode 100644
+index 00000000..db83a628
+--- /dev/null
++++ b/pkg/driver/qemu/venus.go
+@@ -0,0 +1,133 @@
++// SPDX-License-Identifier: Apache-2.0
++package qemu
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"runtime"
++	"strconv"
++	"strings"
++	"time"
++
++	"github.com/coreos/go-semver/semver"
++	"github.com/lima-vm/lima/v2/pkg/limatype"
++)
++
++// VenusDisplay is an opt-in Lima display mode implemented with QEMU egl-headless.
++const VenusDisplay = "egl-headless-venus"
++
++const venusDevice = "virtio-gpu-gl-pci,blob=on,hostmem=512M,venus=on"
++
++var errVenusPlatform = errors.New("Venus 仅支持 x86-64 Linux 主机上的 x86-64 Linux QEMU 客机")
++
++func CheckVenusHost(ctx context.Context, arch limatype.Arch) error {
++	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || arch != limatype.X8664 {
++		return errVenusPlatform
++	}
++	exe, _, err := Exe(arch)
++	if err != nil {
++		return fmt.Errorf("无法获取 Venus 所需的 QEMU 命令：%w", err)
++	}
++	_, _, err = checkVenusHost(ctx, exe, arch)
++	return err
++}
++
++func checkVenusHost(ctx context.Context, exe string, arch limatype.Arch) (node string, guestPAT bool, err error) {
++	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || arch != limatype.X8664 {
++		return "", false, errVenusPlatform
++	}
++	cpuInfo, err := os.ReadFile("/proc/cpuinfo")
++	if err != nil {
++		return "", false, fmt.Errorf("无法读取 Venus 所需的宿主机 CPU 信息：%w", err)
++	}
++	guestPAT = strings.Contains(string(cpuInfo), "GenuineIntel")
++	release, err := os.ReadFile("/proc/sys/kernel/osrelease")
++	if err != nil {
++		return "", false, fmt.Errorf("无法读取 Venus 所需的宿主机内核版本：%w", err)
++	}
++	minor := 13
++	if guestPAT {
++		minor = 16
++	}
++	if !kernelAtLeast(string(release), 6, minor) {
++		return "", false, fmt.Errorf("Venus 需要 Linux 6.%d 或更新的宿主机内核（当前为 %s）", minor, strings.TrimSpace(string(release)))
++	}
++	for _, device := range []string{"/dev/kvm", "/dev/udmabuf"} {
++		if err := checkDeviceAccess(device); err != nil {
++			return "", false, fmt.Errorf("Venus 需要宿主机账户能读写 %s：%w", device, err)
++		}
++	}
++	paths, _ := filepath.Glob("/dev/dri/renderD*")
++	for _, path := range paths {
++		if checkDeviceAccess(path) == nil {
++			node = path
++			break
++		}
++	}
++	if node == "" {
++		return "", false, errors.New("Venus 需要宿主机账户能读写 DRM 渲染设备")
++	}
++	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
++	defer cancel()
++	if guestPAT {
++		version, err := getQemuVersion(ctx, exe)
++		if err != nil || version.LessThan(*semver.New("11.0.0")) {
++			return "", false, errors.New("Intel 主机上的 Venus 需要 QEMU 11.0 或更新版本来支持 honor-guest-pat")
++		}
++	}
++	display, err := qemuHelp(ctx, exe, "-display", "help")
++	if err != nil || !strings.Contains(string(display), "\negl-headless\n") {
++		return "", false, errors.New("Venus 需要带 egl-headless 显示模块的 QEMU")
++	}
++	help, err := qemuHelp(ctx, exe, "-device", "virtio-gpu-gl-pci,help")
++	if err != nil {
++		return "", false, fmt.Errorf("Venus 需要 QEMU 支持 virtio-gpu-gl-pci：%w", err)
++	}
++	for _, property := range []string{"venus=", "blob=", "hostmem="} {
++		if !strings.Contains(string(help), "  "+property) {
++			return "", false, fmt.Errorf("QEMU 的 virtio-gpu-gl-pci 设备缺少 Venus 所需的 %s 属性", strings.TrimSuffix(property, "="))
++		}
++	}
++	return node, guestPAT, nil
++}
++
++func kernelAtLeast(release string, major, minor int) bool {
++	parts := strings.SplitN(release, ".", 3)
++	if len(parts) < 3 {
++		return false
++	}
++	first, err1 := strconv.Atoi(parts[0])
++	second, err2 := strconv.Atoi(parts[1])
++	return err1 == nil && err2 == nil && (first > major || first == major && second >= minor)
++}
++
++func checkDeviceAccess(path string) error {
++	info, err := os.Stat(path)
++	if err != nil {
++		return err
++	}
++	if info.Mode()&os.ModeCharDevice == 0 {
++		return errors.New("路径不是字符设备")
++	}
++	f, err := os.OpenFile(path, os.O_RDWR, 0)
++	if err != nil {
++		return err
++	}
++	return f.Close()
++}
++
++func venusMachineArgs(guestPAT bool, memBytes int64) []string {
++	accel := "kvm"
++	if guestPAT {
++		accel += ",honor-guest-pat=on"
++	}
++	return []string{"-accel", accel, "-machine", "q35,memory-backend=venus-ram",
++		"-object", fmt.Sprintf("memory-backend-memfd,id=venus-ram,size=%d,share=on", memBytes)}
++}
++
++func venusDisplayArg(renderNode string) string {
++	return "egl-headless,rendernode=" + renderNode
++}
+diff --git a/pkg/driver/qemu/venus_test.go b/pkg/driver/qemu/venus_test.go
+new file mode 100644
+index 00000000..37cad622
+--- /dev/null
++++ b/pkg/driver/qemu/venus_test.go
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: Apache-2.0
++package qemu
++
++import (
++	"context"
++	"slices"
++	"testing"
++
++	"github.com/lima-vm/lima/v2/pkg/limatype"
++)
++
++func TestVenusHostKernel(t *testing.T) {
++	for _, tc := range []struct {
++		release string
++		minor   int
++		want    bool
++	}{
++		{"6.8.0-151-generic", 13, false}, {"6.13.0", 13, true},
++		{"6.15.9", 16, false}, {"6.16.0", 16, true},
++		{"7.0.0-44-generic\n", 16, true}, {"unknown", 13, false},
++	} {
++		if got := kernelAtLeast(tc.release, 6, tc.minor); got != tc.want {
++			t.Errorf("kernel %q with minimum 6.%d: got %v, want %v", tc.release, tc.minor, got, tc.want)
++		}
++	}
++	if _, _, err := checkVenusHost(context.Background(), "", limatype.AARCH64); err == nil {
++		t.Fatal("accepted an unsupported Venus guest architecture")
++	}
++}
++
++func TestVenusQEMUArguments(t *testing.T) {
++	for _, tc := range []struct {
++		guestPAT bool
++		accel    string
++	}{{false, "kvm"}, {true, "kvm,honor-guest-pat=on"}} {
++		want := []string{"-accel", tc.accel, "-machine", "q35,memory-backend=venus-ram",
++			"-object", "memory-backend-memfd,id=venus-ram,size=1610612736,share=on"}
++		if got := venusMachineArgs(tc.guestPAT, 1536<<20); !slices.Equal(got, want) {
++			t.Errorf("got %v, want %v", got, want)
++		}
++	}
++	if got := venusDisplayArg("/dev/dri/renderD129"); got != "egl-headless,rendernode=/dev/dri/renderD129" {
++		t.Errorf("wrong display argument %q", got)
++	}
++	if venusDevice != "virtio-gpu-gl-pci,blob=on,hostmem=512M,venus=on" {
++		t.Errorf("wrong GPU device argument %q", venusDevice)
++	}
++}
+diff --git a/templates/_images/debian-13.yaml b/templates/_images/debian-13.yaml
+index 1b05ea17..8aaeb09e 100644
+--- a/templates/_images/debian-13.yaml
++++ b/templates/_images/debian-13.yaml
+@@ -9,6 +9,10 @@ images:
+   arch: "aarch64"
+   digest: "sha512:8543d795f2fde630eb66c492f245a8c1da19dedc636e0a8e7b3d0f95920e1a05aa911ef2d82d177d41cc53ced5fccbd2a3945d07fa5e15018914c4d864bb07ed"
+   variant: "genericcloud"
++- location: "https://cloud.debian.org/images/cloud/trixie/20260712-2537/debian-13-generic-amd64-20260712-2537.qcow2"
++  arch: "x86_64"
++  digest: "sha512:78f658893d7aecb56288b86afebb72dcdb1a636e8e9db8bda64851a308697794678ceb5cd3b7c86afd5fb892afbc6baf9d2dbaceb7855347fde8660e8d68e667"
++  variant: "generic"
+ - location: "https://cloud.debian.org/images/cloud/trixie/20260712-2537/debian-13-generic-ppc64el-20260712-2537.qcow2"
+   arch: "ppc64le"
+   digest: "sha512:7fd7cfc52dd2b68affddde51c900d082ea556ef507192a5988c76b25a6c483ddde96c516f781d90dc28c0fd9a5f85934198336fc72d039c975214da405def1dc"

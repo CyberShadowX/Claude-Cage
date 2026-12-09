@@ -35,3 +35,20 @@ func TestAutomaticAndSoftwareGraphicsDoNotForceGPUFlags(t *testing.T) {
 		t.Fatalf("software flags = %v, want %v", got, want)
 	}
 }
+
+func TestVenusAutomaticGraphicsUsesVulkan(t *testing.T) {
+	for _, tc := range []struct {
+		webgl, backend string
+		want           []string
+	}{
+		{"native", "", []string{"--use-gl=angle", "--use-angle=vulkan", "--enable-zero-copy"}},
+		{"native", "auto", []string{"--use-gl=angle", "--use-angle=vulkan", "--enable-zero-copy"}},
+		{"native", "opengl", []string{"--use-gl=angle", "--use-angle=gl", "--enable-zero-copy"}},
+		{"disabled", "auto", nil},
+	} {
+		profile := &Profile{Options: Options{GPUBackend: "venus", WebGL: tc.webgl, GraphicsBackend: tc.backend}}
+		if got := profile.GraphicsFlags(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("WebGL %q with backend %q returned %v, want %v", tc.webgl, tc.backend, got, tc.want)
+		}
+	}
+}

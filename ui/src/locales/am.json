@@ -95,6 +95,7 @@
   "Linux 虚拟显示": "Linux ቨርቹዋል ማሳያ",
   "Mac 快捷键": "Mac አቋራጭ ቁልፎች",
   "QEMU VirGL + DRI3（实验性，需要宿主 GPU）": "QEMU VirGL + DRI3 (የሙከራ፤ የዋና ኮምፒውተር GPU ያስፈልጋል)",
+  "QEMU Venus（实验性，需要宿主 Vulkan 支持）": "QEMU Venus (ሙከራዊ፣ በአስተናጋጅ ላይ የVulkan ድጋፍ ያስፈልጋል)",
   "SSH · 云端运行": "SSH · በደመና ላይ ማስኬድ",
   "SSH 主机": "SSH አገልጋይ",
   "SSH 用户名": "SSH የተጠቃሚ ስም",

@@ -94,9 +94,13 @@ func (p *Profile) GraphicsFlags() []string {
 	if p == nil {
 		return nil
 	}
-	switch p.GraphicsBackend {
+	backend := p.GraphicsBackend
+	if p.GPUBackend == "venus" && p.WebGL != "disabled" && (backend == "" || backend == "auto") {
+		backend = "vulkan"
+	}
+	switch backend {
 	case "metal", "d3d11", "vulkan":
-		return []string{"--use-gl=angle", "--use-angle=" + p.GraphicsBackend, "--enable-zero-copy"}
+		return []string{"--use-gl=angle", "--use-angle=" + backend, "--enable-zero-copy"}
 	case "opengl":
 		return []string{"--use-gl=angle", "--use-angle=gl", "--enable-zero-copy"}
 	case "software":

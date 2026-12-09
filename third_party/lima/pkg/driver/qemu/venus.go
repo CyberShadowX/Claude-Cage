@@ -21,13 +21,15 @@ const VenusDisplay = "egl-headless-venus"
 
 const venusDevice = "virtio-gpu-gl-pci,blob=on,hostmem=512M,venus=on"
 
+var errVenusPlatform = errors.New("Venus 仅支持 x86-64 Linux 主机上的 x86-64 Linux QEMU 客机")
+
 func CheckVenusHost(ctx context.Context, arch limatype.Arch) error {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || arch != limatype.X8664 {
-		return errors.New("Venus requires a native x86-64 Linux QEMU host and guest")
+		return errVenusPlatform
 	}
 	exe, _, err := Exe(arch)
 	if err != nil {
-		return err
+		return fmt.Errorf("无法获取 Venus 所需的 QEMU 命令：%w", err)
 	}
 	_, _, err = checkVenusHost(ctx, exe, arch)
 	return err
@@ -35,27 +37,27 @@ func CheckVenusHost(ctx context.Context, arch limatype.Arch) error {
 
 func checkVenusHost(ctx context.Context, exe string, arch limatype.Arch) (node string, guestPAT bool, err error) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || arch != limatype.X8664 {
-		return "", false, errors.New("Venus requires a native x86-64 Linux QEMU host and guest")
+		return "", false, errVenusPlatform
 	}
 	cpuInfo, err := os.ReadFile("/proc/cpuinfo")
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("无法读取 Venus 所需的宿主机 CPU 信息：%w", err)
 	}
 	guestPAT = strings.Contains(string(cpuInfo), "GenuineIntel")
 	release, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("无法读取 Venus 所需的宿主机内核版本：%w", err)
 	}
 	minor := 13
 	if guestPAT {
 		minor = 16
 	}
 	if !kernelAtLeast(string(release), 6, minor) {
-		return "", false, fmt.Errorf("Venus requires host Linux 6.%d or newer (running %s)", minor, strings.TrimSpace(string(release)))
+		return "", false, fmt.Errorf("Venus 需要 Linux 6.%d 或更新的宿主机内核（当前为 %s）", minor, strings.TrimSpace(string(release)))
 	}
 	for _, device := range []string{"/dev/kvm", "/dev/udmabuf"} {
 		if err := checkDeviceAccess(device); err != nil {
-			return "", false, fmt.Errorf("Venus needs read/write access to %s: %w", device, err)
+			return "", false, fmt.Errorf("Venus 需要宿主机账户能读写 %s：%w", device, err)
 		}
 	}
 	paths, _ := filepath.Glob("/dev/dri/renderD*")
@@ -66,27 +68,27 @@ func checkVenusHost(ctx context.Context, exe string, arch limatype.Arch) (node s
 		}
 	}
 	if node == "" {
-		return "", false, errors.New("Venus needs an accessible host DRM render node")
+		return "", false, errors.New("Venus 需要宿主机账户能读写 DRM 渲染设备")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if guestPAT {
 		version, err := getQemuVersion(ctx, exe)
 		if err != nil || version.LessThan(*semver.New("11.0.0")) {
-			return "", false, errors.New("Venus on an Intel CPU requires QEMU 11.0 or newer for honor-guest-pat")
+			return "", false, errors.New("Intel 主机上的 Venus 需要 QEMU 11.0 或更新版本来支持 honor-guest-pat")
 		}
 	}
 	display, err := qemuHelp(ctx, exe, "-display", "help")
 	if err != nil || !strings.Contains(string(display), "\negl-headless\n") {
-		return "", false, errors.New("Venus requires QEMU with the egl-headless display module")
+		return "", false, errors.New("Venus 需要带 egl-headless 显示模块的 QEMU")
 	}
 	help, err := qemuHelp(ctx, exe, "-device", "virtio-gpu-gl-pci,help")
 	if err != nil {
-		return "", false, fmt.Errorf("Venus requires QEMU with virtio-gpu-gl-pci: %w", err)
+		return "", false, fmt.Errorf("Venus 需要 QEMU 支持 virtio-gpu-gl-pci：%w", err)
 	}
 	for _, property := range []string{"venus=", "blob=", "hostmem="} {
 		if !strings.Contains(string(help), "  "+property) {
-			return "", false, fmt.Errorf("QEMU virtio-gpu-gl-pci lacks %s required by Venus", property)
+			return "", false, fmt.Errorf("QEMU 的 virtio-gpu-gl-pci 设备缺少 Venus 所需的 %s 属性", strings.TrimSuffix(property, "="))
 		}
 	}
 	return node, guestPAT, nil
@@ -108,7 +110,7 @@ func checkDeviceAccess(path string) error {
 		return err
 	}
 	if info.Mode()&os.ModeCharDevice == 0 {
-		return errors.New("expected a character device")
+		return errors.New("路径不是字符设备")
 	}
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {

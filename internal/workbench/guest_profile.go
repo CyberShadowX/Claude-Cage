@@ -59,9 +59,10 @@ func (s *Server) guestProfileOptions(w http.ResponseWriter, r *http.Request) {
 		Profile     *guestprofile.Profile     `json:"profile"`
 		Editable    bool                      `json:"editable"`
 		HostOS      string                    `json:"host_os"`
+		HostArch    string                    `json:"host_arch"`
 		Container   bool                      `json:"container"`
 		AudioModels []guestprofile.AudioModel `json:"audio_models"`
-	}{p, p == nil && !exists && !s.busy(), runtime.GOOS, containerenv.Configured(s.profile), guestprofile.AudioModels()})
+	}{p, p == nil && !exists && !s.busy(), runtime.GOOS, runtime.GOARCH, containerenv.Configured(s.profile), guestprofile.AudioModels()})
 }
 
 func (s *Server) hasGuestEnvironment(ctx context.Context) (bool, error) {

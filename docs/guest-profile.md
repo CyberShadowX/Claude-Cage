@@ -19,7 +19,7 @@
 | WebGL | 保持原生行为 | 可选择关闭网页 3D 图形能力，在浏览器进程启动时应用 |
 | Canvas 图像读取 | 保持原生行为 | 可选择阻止网页读取 Canvas 图像，覆盖同一浏览器进程的普通窗口和授权窗口 |
 | 浏览器图形后端 | 自动使用环境可用设备 | 可选 ANGLE 的 Vulkan、OpenGL，或 SwiftShader 软件兼容模式 |
-| Linux QEMU 虚拟 GPU | 保持现有设备 | Linux 主机可选择实验性的 VirGL + DRI3，需宿主 GPU、支持 OpenGL 的 QEMU 及支持 `-rendernode` 的 TigerVNC；容器不提供此选项 |
+| Linux QEMU 虚拟 GPU | 保持现有设备 | Linux 主机可试用 VirGL + DRI3。x86-64 Linux 主机还可试用 QEMU Venus。容器不提供此选项 |
 
 名称、设备描述和扩展名称不接受控制字符、引号或脚本片段。尺寸有明确上限。不能通过这些设置注入任意浏览器参数、修改代理、关闭沙箱或开放调试端口。
 
@@ -39,9 +39,11 @@ Lima 从基础模板派生工作实例时使用本环境已经选定的主机名
 
 Vulkan 和 OpenGL 后端依赖环境中实际可用的驱动，不代表物理 GPU 直通。SwiftShader 明确作为软件模式提供，检测会区分软件回退和虚拟 GPU。
 
-选择 Vulkan 或 OpenGL 时，浏览器请求使用所选后端，并通过 `--enable-zero-copy` 请求零拷贝上传。Chromium 根据驱动能力和兼容性屏蔽列表决定是否使用 GPU 栅格化，Canvas 2D 加速还取决于页面的绘制方式。自动模式和 SwiftShader 沿用各自的默认上传方式。
+选择 Vulkan 或 OpenGL 时，浏览器请求使用所选后端，并通过 `--enable-zero-copy` 请求零拷贝上传。Chromium 根据驱动能力和兼容性屏蔽列表决定是否使用 GPU 栅格化，Canvas 2D 加速还取决于页面的绘制方式。SwiftShader 沿用其默认上传方式。
 
 Linux 主机的新建虚拟机可额外选择 VirGL：使用 QEMU `egl-headless` 和加速版 virtio GPU，客机通过 Mesa、TigerVNC 的 DRI3 render node 提供 OpenGL 渲染。创建前检查当前用户是否可打开宿主 DRM render 节点；置备时检查客机 `/dev/dri/renderD128`、VNC 参数支持和浏览器账户访问权限，缺少条件会明确失败。不会修改宿主驱动、设备权限或防火墙。该路径未接入 Venus/Gfxstream，不能与 Vulkan 选项组合。驱动仍会报告 VirGL；这不是从显卡型号库中任选一款物理 GPU 的实现。
+
+在 x86-64 Linux 主机上新建 Debian 13 QEMU 环境时，可在“虚拟 GPU”中选择实验性的 QEMU Venus。它使用带完整内核的镜像，要求支持 Vulkan 的宿主驱动、带 Venus 的 QEMU，以及当前账户可读写的 KVM、DMA 缓冲和 DRM 渲染设备。宿主内核至少为 Linux 6.13。Intel 主机至少需要 Linux 6.16 和 QEMU 11.0，以支持 `honor-guest-pat`。Cage 在客机内为工作账户和浏览器账户配置渲染访问，并在 WebGL 开启且浏览器后端为自动时请求使用 Vulkan。启动后请在安全检查面板确认 Chromium 使用的渲染器。
 
 浏览器保持实际安装版本的原生 UA 与 Client Hints，不拼接随机浏览器版本、操作系统或显卡型号。桌面浏览器的 UA 通常不包含实体主板型号，修改字符串不能提供与该硬件一致的渲染行为。
 

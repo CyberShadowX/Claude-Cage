@@ -96,6 +96,7 @@
   "Linux 虚拟显示": "Affichage virtuel Linux",
   "Mac 快捷键": "Raccourcis clavier Mac",
   "QEMU VirGL + DRI3（实验性，需要宿主 GPU）": "QEMU VirGL + DRI3 (expérimental, nécessite un GPU sur l'hôte)",
+  "QEMU Venus（实验性，需要宿主 Vulkan 支持）": "QEMU Venus (expérimental, nécessite la prise en charge de Vulkan sur l’hôte)",
   "SSH · 云端运行": "SSH · Exécution dans le cloud",
   "SSH 主机": "Hôte SSH",
   "SSH 用户名": "Nom d'utilisateur SSH",

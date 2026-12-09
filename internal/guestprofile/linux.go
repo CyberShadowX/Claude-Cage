@@ -83,25 +83,12 @@ func (p *Profile) Linux(script string) string {
 func (p *Profile) virGLSetup() string {
 	return `# CAGE_VIRGL_SETUP
 cage_vnc_help=$(/usr/bin/Xtigervnc -help 2>&1 || true)
-if ! printf '%s' "$cage_vnc_help" | grep -qi rendernode; then
+if ! printf '%s' "$cage_vnc_help" | grep -i rendernode >/dev/null; then
   echo 'This guest needs TigerVNC with DRI3 rendernode support; select a newer Linux image.' >&2
   exit 1
 fi
 test -c /dev/dri/renderD128 || { echo 'VirGL render node is unavailable in this guest.' >&2; exit 1; }
-cage_virgl_arch=$(dpkg --print-architecture)
-for cage_virgl_pkg in libgl1-mesa-dri libegl1 mesa-vulkan-drivers; do
-  # 读完查询输出，避免 grep 提前关闭管道时 pipefail 把 SIGPIPE 当成缺包。
-  if ! dpkg-query -W -f='${Architecture}:${Status}\n' "$cage_virgl_pkg" 2>/dev/null |
-    grep -Fx -e "${cage_virgl_arch}:install ok installed" -e 'all:install ok installed' >/dev/null; then
-    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
-      -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
-      -o APT::Update::Error-Mode=any update </dev/null
-    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends libgl1-mesa-dri libegl1 mesa-vulkan-drivers </dev/null
-    break
-  fi
-done
-unset cage_virgl_arch cage_virgl_pkg
-cage_render_group=$(stat -c %G /dev/dri/renderD128)
+` + linuxGraphicsPackages("libgl1-mesa-dri libegl1 mesa-vulkan-drivers") + `cage_render_group=$(stat -c %G /dev/dri/renderD128)
 getent group "$cage_render_group" >/dev/null
 sudo usermod -a -G "$cage_render_group" ` + p.Username + `
 sudo usermod -a -G "$cage_render_group" ` + p.BrowserUsername + `
@@ -112,9 +99,8 @@ sudo -u ` + p.BrowserUsername + ` test -w /dev/dri/renderD128
 
 func (p *Profile) venusSetup() string {
 	return `# CAGE_VENUS_SETUP
-sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
-cage_venus_icd=/usr/share/vulkan/icd.d/virtio_icd.json
-test -r "$cage_venus_icd" || { echo 'The guest Mesa Venus driver is unavailable.' >&2; exit 1; }
+` + linuxGraphicsPackages("mesa-vulkan-drivers vulkan-tools") + `cage_venus_icd=/usr/share/vulkan/icd.d/virtio_icd.json
+test -r "$cage_venus_icd" || { echo '客机缺少 Mesa Venus 驱动。' >&2; exit 1; }
 sudo udevadm settle --timeout=10
 cage_render_node=
 for cage_node in /dev/dri/renderD*; do
@@ -129,17 +115,40 @@ for cage_node in /dev/dri/renderD*; do
     fi
   done
 done
-test -n "$cage_render_node" || { echo 'The guest virtio-gpu render node is unavailable.' >&2; exit 1; }
+test -n "$cage_render_node" || { echo '客机缺少 Virtio GPU 渲染设备。' >&2; exit 1; }
 cage_render_group=$(stat -c %G "$cage_render_node")
-test "$cage_render_group" = render || { echo 'The guest virtio-gpu render node needs the render group.' >&2; exit 1; }
+test "$cage_render_group" = render || { echo '客机 Virtio GPU 渲染设备须属于 render 组。' >&2; exit 1; }
 sudo usermod -a -G "$cage_render_group" ` + p.Username + `
-cage_venus_info=$(sudo -u ` + p.Username + ` env -u VK_ICD_FILENAMES LC_ALL=C VK_DRIVER_FILES="$cage_venus_icd" timeout 20s vulkaninfo --summary) || {
-  echo 'The guest could not query the Venus Vulkan device.' >&2; exit 1;
-}
-if ! printf '%s\n' "$cage_venus_info" | grep -q 'DRIVER_ID_MESA_VENUS' ||
-   ! printf '%s\n' "$cage_venus_info" | grep -Eq 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED)_GPU'; then
-  echo 'The guest did not report a hardware Venus Vulkan device.' >&2; exit 1
+sudo usermod -a -G "$cage_render_group" ` + p.BrowserUsername + `
+if ! sudo -u ` + p.BrowserUsername + ` test -r "$cage_render_node" || ! sudo -u ` + p.BrowserUsername + ` test -w "$cage_render_node"; then
+  echo '客机浏览器账户无法读写 Virtio GPU 渲染设备。' >&2; exit 1
 fi
+cage_venus_info=$(sudo -u ` + p.Username + ` env -u VK_ICD_FILENAMES LC_ALL=C VK_DRIVER_FILES="$cage_venus_icd" timeout 20s vulkaninfo --summary) || {
+  echo '无法查询客机的 Venus Vulkan 设备。' >&2; exit 1;
+}
+if ! printf '%s\n' "$cage_venus_info" | grep -F 'DRIVER_ID_MESA_VENUS' >/dev/null ||
+   ! printf '%s\n' "$cage_venus_info" | grep -E 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED)_GPU' >/dev/null; then
+  echo '客机未报告支持 Venus Vulkan 的硬件设备。' >&2; exit 1
+fi
+`
+}
+
+func linuxGraphicsPackages(packages string) string {
+	return `cage_gpu_arch=$(dpkg --print-architecture)
+for cage_gpu_pkg in ` + packages + `; do
+  # 读完整个查询结果，避免 grep 提前退出使 pipefail 误判缺包。
+  if ! dpkg-query -W -f='${Architecture}:${Status}\n' "$cage_gpu_pkg" 2>/dev/null |
+    grep -Fx -e "${cage_gpu_arch}:install ok installed" -e 'all:install ok installed' >/dev/null; then
+    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
+      -o DPkg::Lock::Timeout=60 \
+      -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
+      -o APT::Update::Error-Mode=any update </dev/null
+    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
+      -o DPkg::Lock::Timeout=60 install -y --no-install-recommends ` + packages + ` </dev/null
+    break
+  fi
+done
+unset cage_gpu_arch cage_gpu_pkg
 `
 }
 

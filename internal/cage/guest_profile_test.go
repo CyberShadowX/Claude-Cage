@@ -75,3 +75,24 @@ func TestVirGLProvisioningAndCustomHomes(t *testing.T) {
 		t.Fatalf("invalid Desktop provision shell: %v %s", err, data)
 	}
 }
+
+func TestVenusProvisioningGrantsBrowserRenderAccess(t *testing.T) {
+	p, err := guestprofile.New(guestprofile.Options{Username: "alex", BrowserUsername: "web", GPUBackend: "venus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := DefaultConfig()
+	c.GuestProfile = p
+	setup := c.SetupScript()
+	account := strings.Index(setup, "--shell /bin/bash web")
+	if account < 0 || strings.Index(setup, "# CAGE_VENUS_SETUP") <= account {
+		t.Fatal("setup must create the browser account before configuring its GPU")
+	}
+	for name, script := range map[string]string{"setup": setup, "start": c.StartScript()} {
+		for _, want := range []string{`usermod -a -G "$cage_render_group" web`, `"--use-angle=vulkan"`} {
+			if !strings.Contains(script, want) {
+				t.Fatalf("%s misses %q", name, want)
+			}
+		}
+	}
+}
