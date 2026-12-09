@@ -8,3 +8,4 @@
 41ac8463b0560dfcda903ac8c008eb37f27ab23f proxy: enable core IPv6 for hostname routes (IPv6-only relay VPS)
 f089e17bef5b08292b2bcabf800c3ce8be9b19f4 proxy: REALITY offers the X25519MLKEM768 key share by default
 a088d113075d8a79b5a46bbff7fdb68d68650152 update: patched backend steps aside for the signed original before installing
+fcbc9d8b2989d73234d23da2c3bbf6a526f8a961 update: terminal cage update explains to use the window while the patched backend is active
