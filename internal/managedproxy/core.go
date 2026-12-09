@@ -25,6 +25,11 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
+// errCoreFromOtherInstall refuses to stop a core that is still running from
+// another install directory. A record whose process has exited is stale
+// whichever directory wrote it, and is discarded instead (#1439).
+var errCoreFromOtherInstall = errors.New("Cage 代理进程不属于当前安装目录")
+
 // Preserve causes for errors.Is/As without exposing private socket paths,
 // request URLs, credentials or response contents in displayed/logged errors.
 type coreError struct {
@@ -63,6 +68,19 @@ func CorePath() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
+	}
+	return corePathFor(exe)
+}
+
+// corePathFor resolves symlinks first (macOS os.Executable keeps an install-cli
+// alias), so only the real Cage executable's directory is searched.
+func corePathFor(exe string) (string, error) {
+	if runtime.GOOS != "windows" {
+		resolved, err := filepath.EvalSymlinks(exe)
+		if err != nil {
+			return "", &coreError{stage: "解析 cage 可执行文件", err: err}
+		}
+		exe = resolved
 	}
 	name := "mihomo"
 	if runtime.GOOS == "windows" {
