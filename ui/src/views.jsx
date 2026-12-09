@@ -191,7 +191,10 @@ export const RemoteView = forwardRef(function RemoteView(
             insertText: desktop ? desktopText.insert : (text, { committed = false, target } = {}) => {
               const id = target || current.current.tabId;
               return client.cageRunInput(() => {
-                // A coalesced phrase belongs to the tab that accepted the keys.
+                // id is the tab that accepted the keys. The guest refuses an
+                // insert whose id is no longer the active tab, so a switch
+                // inside the coalesce window is rejected instead of written
+                // into the newly focused tab.
                 if (disposed || (!committed && (!current.current.visible || current.current.tabId !== id)))
                   throw new Error("输入位置已切换，请重新输入");
                 return api("/browser/insert-text", { id, text });

@@ -539,9 +539,8 @@ test("Windows built-in browser composes Pinyin in the WebView and does not focus
     native: async (name, value) => { calls.push({ name, value }); return true; },
   });
   try {
-    // Ordinary browser: claudeDesktop stays unset. WebView2 is still present.
+    // The Windows shell does not set cageNativeIMEAvailable.
     f.win.chrome = { webview: {} };
-    f.win.cageNativeIMEAvailable = true;
     f.setMode("native");
     f.rfb.focus();
     await clock.advance(0);
@@ -561,7 +560,7 @@ test("Windows built-in browser composes Pinyin in the WebView and does not focus
   } finally { f.controller.dispose(); }
 });
 
-test("Windows built-in browser sends a WebView phrase once for the tab that accepted it", async () => {
+test("a WebView phrase is sent once, addressed to the tab that accepted it", async () => {
   const clock = fakeClock();
   const inserted = [];
   const f = fixture(false, false, {
@@ -574,6 +573,8 @@ test("Windows built-in browser sends a WebView phrase once for the tab that acce
     f.rfb.focus();
     for (const character of "中国") f.key("keydown", character, "");
     f.setTabId("tab-2");
+    // The guest /insert-text handler rejects this id once the tab is no longer
+    // active. The host still addresses the original tab instead of the new one.
     assert.deepEqual(inserted, []);
     await clock.advance(8);
     assert.deepEqual(inserted, [{ text: "中国", committed: true, target: "tab-1" }]);
@@ -588,7 +589,6 @@ test("Windows Claude Desktop keeps WebView focus across successive Pinyin compos
   const calls = [];
   const f = fixture(true, true, {
     ...clock,
-    claudeDesktop: true,
     surface: {
       width: 800, height: 600,
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
@@ -597,7 +597,6 @@ test("Windows Claude Desktop keeps WebView focus across successive Pinyin compos
   });
   try {
     f.win.chrome = { webview: {} };
-    f.win.cageNativeIMEAvailable = true;
     f.rfb.focus();
     await clock.advance(0);
     for (const [pinyin, word] of [["wo", "我"], ["jintian", "今天"]]) {
@@ -615,7 +614,7 @@ test("Windows Claude Desktop keeps WebView focus across successive Pinyin compos
 
 test("Windows Claude Desktop sends a phrase delivered per ideograph as one insertion", async () => {
   const clock = fakeClock();
-  const f = fixture(false, false, { ...clock, claudeDesktop: true });
+  const f = fixture(false, false, { ...clock });
   try {
     f.win.chrome = { webview: {} };
     f.rfb.focus();
@@ -634,7 +633,7 @@ test("Windows Claude Desktop sends a phrase delivered per ideograph as one inser
 
 test("a stream of ideographs flushes eight milliseconds after the first character", async () => {
   const clock = fakeClock();
-  const f = fixture(false, false, { ...clock, claudeDesktop: true });
+  const f = fixture(false, false, { ...clock });
   try {
     f.win.chrome = { webview: {} };
     f.rfb.focus();
@@ -648,7 +647,7 @@ test("a stream of ideographs flushes eight milliseconds after the first characte
 
 test("a single oversized dictation bypasses the buffer intact after earlier text", async () => {
   const clock = fakeClock();
-  const f = fixture(false, false, { ...clock, claudeDesktop: true });
+  const f = fixture(false, false, { ...clock });
   try {
     f.win.chrome = { webview: {} };
     f.rfb.focus();
@@ -667,7 +666,7 @@ test("switching panes drains text accepted by the old pane and ignores subsequen
   let active = true;
   const delivered = [];
   const f = fixture(false, false, {
-    ...clock, claudeDesktop: true, isActive: () => active,
+    ...clock, isActive: () => active,
     insertText: async (text, { committed }) => {
       if (active || committed) delivered.push(text);
     },
@@ -688,7 +687,7 @@ test("closing the original connection keeps undelivered text available for manua
   const clock = fakeClock(), recovered = [];
   let active = true;
   const f = fixture(false, false, {
-    ...clock, claudeDesktop: true, isActive: () => active,
+    ...clock, isActive: () => active,
     insertText: async () => { throw new Error("Input disconnected"); },
     onFallback: text => recovered.push(text),
   });
@@ -703,7 +702,7 @@ test("closing the original connection keeps undelivered text available for manua
 
 test("a pending phrase is sent before the next key, click, composition or blur", async () => {
   const clock = fakeClock();
-  const f = fixture(false, false, { ...clock, claudeDesktop: true });
+  const f = fixture(false, false, { ...clock });
   try {
     f.win.chrome = { webview: {} };
     f.rfb.focus();
@@ -729,7 +728,7 @@ test("a pending phrase is sent before the next key, click, composition or blur",
 
 test("a pending phrase is sent when the input is disposed", async () => {
   const clock = fakeClock();
-  const f = fixture(false, false, { ...clock, claudeDesktop: true });
+  const f = fixture(false, false, { ...clock });
   f.win.chrome = { webview: {} };
   f.rfb.focus();
   f.key("keydown", "中", "");
@@ -741,7 +740,7 @@ test("a pending phrase is sent when the input is disposed", async () => {
 
 test("the first composition after a click is committed through the validated insertion", async () => {
   const clock = fakeClock();
-  const f = fixture(false, true, { ...clock, claudeDesktop: true });
+  const f = fixture(false, true, { ...clock });
   try {
     f.win.chrome = { webview: {} };
     f.rfb.focus();
@@ -863,7 +862,6 @@ test("Windows WebView2 does not hand the caret to the Win32 editor when guest fo
     native: async (name, value) => { calls.push({ name, value }); return true; },
   });
   f.win.chrome = { webview: {} };
-  f.win.cageNativeIMEAvailable = true;
   f.setMode("native");
   f.rfb.focus();
   try {
@@ -1522,7 +1520,7 @@ test('remote hover shape updates even without an editable focus and rejects arbi
 
   test("first Windows composition after click shows local preedit preview and clears on commit", async () => {
     const clock = fakeClock();
-    const f = fixture(false, true, { ...clock, claudeDesktop: true });
+    const f = fixture(false, true, { ...clock });
     try {
       f.win.chrome = { webview: {} };
       f.rfb.focus();

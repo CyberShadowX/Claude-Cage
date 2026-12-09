@@ -47,7 +47,6 @@ export function installRemoteInput(
     nativeTarget = "",
     nativeOwned = false,
     nativeFailed = false,
-    focusHandoff = null,
     pendingAlt = null,
     lateSymbolComposition = false,
     pendingText = "",
@@ -97,12 +96,8 @@ export function installRemoteInput(
       if (copyContext === context) cancelCopy();
     });
   };
-  const deactivateNative = (returnFocus = false) => {
+  const deactivateNative = () => {
     const owner = nativeOwner;
-    const handoff = owner && returnFocus && window.chrome?.webview
-      ? { tabId: nativeTarget }
-      : null;
-    focusHandoff = handoff;
     nativeOwned = false;
     nativeOwner = "";
     nativeTarget = "";
@@ -111,31 +106,16 @@ export function installRemoteInput(
       queueComposition({ mode: "cancel" });
       resetComposition();
     }
-    void native("remoteInput", {
-      operation: "deactivate",
-      owner,
-      ...(handoff && { returnFocus: true }),
-    }).then((reply) => {
-      if (!handoff || focusHandoff !== handoff) return;
-      focusHandoff = null;
-      if (reply?.returnedFocus === true && !disposed && !nativeOwned && isActive() &&
-          handoff.tabId === getTargetId() && document.hasFocus() &&
-          document.visibilityState !== "hidden" && target.isConnected) {
-        target.focus({ preventScroll: true });
-      }
-    }, () => {
-      if (handoff && focusHandoff === handoff) focusHandoff = null;
-    });
+    void native("remoteInput", { operation: "deactivate", owner }).catch(() => {});
   };
-  // Moving focus from WebView2 into the Win32 edit drops Microsoft Pinyin's
-  // first key (#940) and stalls rapid composition in the built-in browser
-  // (#1552). Compose in this textarea whenever the page is WebView2, which is
-  // the same host path `cage desktop` uses in a system browser. macOS and
-  // Linux have no chrome.webview and keep their native input controls. The
-  // terminal keeps its own input path.
+  // Native IME is used only when the shell sets cageNativeIMEAvailable.
+  // Windows does not: a Win32 edit beside WebView2 dropped Microsoft Pinyin's
+  // first key (#940) and stalled composition in the built-in browser (#1552).
+  // macOS and Linux still set the flag. The terminal keeps its own input path.
+  // WebView2 then delivers a chosen phrase one character at a time, so those
+  // characters are coalesced only in that host.
   const webviewComposition = () => Boolean(window.chrome?.webview);
   const updateNative = (rect) => {
-    if (webviewComposition()) return;
     if (nativeFailed || !window.cageNativeIMEAvailable || !nativeAvailable() || !focused()) return;
     if (!nativeOwned && composing) return;
     const operation = nativeOwned ? "caret" : "activate";
@@ -188,7 +168,7 @@ export function installRemoteInput(
       }
       caretState = value?.available ? { ...value, target: id, time: Date.now() } : null;
       caretKnown = true;
-      if (!value?.available) { showPreedit(); deactivateNative(true); return; }
+      if (!value?.available) { showPreedit(); deactivateNative(); return; }
       if (!value.rect || value.rect[3] <= 0) return;
       const canvas = surface?.() || container.querySelector("canvas");
       const width = value.width || canvas?.width, imageHeight = value.height || canvas?.height;
@@ -428,14 +408,10 @@ export function installRemoteInput(
     if (nativeOwned && !container.contains(event.target)) deactivateNative();
   });
   on(document, "pointerdown", (event) => {
-    focusHandoff = null;
     if (!container.contains(event.target)) cancelCopy();
   }, true);
   on(document, "visibilitychange", () => {
-    if (document.visibilityState === "hidden") {
-      focusHandoff = null;
-      cancelCopy();
-    }
+    if (document.visibilityState === "hidden") cancelCopy();
   });
   on(window, "cage-native-input", (event) => {
     const value = event.detail;
@@ -655,18 +631,12 @@ export function installRemoteInput(
     physical.clear();
     handled.clear();
   };
-  on(window, "cage-input-interrupted", () => { focusHandoff = null; });
-  on(window, "cage-window-deactivated", () => { focusHandoff = null; pendingAlt = null; });
-  on(window, "blur", () => {
-    // Moving between the native editor and WebView2 also raises DOM blur.
-    if (!window.chrome?.webview) focusHandoff = null;
-    release();
-  });
+  on(window, "cage-window-deactivated", () => { pendingAlt = null; });
+  on(window, "blur", () => { release(); });
   on(
     document,
     "keydown",
     (event) => {
-      focusHandoff = null;
       if (pendingText && (composing || event.isComposing || event.metaKey || event.ctrlKey ||
           [...(event.key || "")].length !== 1 || event.key.codePointAt(0) <= 127)) flushText();
       if (!focused()) return;
@@ -898,7 +868,6 @@ export function installRemoteInput(
     paste,
     text: () => lastText,
     deactivate() {
-      focusHandoff = null;
       if (composing && compositionSession) {
         queueComposition({ mode: "cancel", text: "", selectionStart: 0, selectionEnd: 0 });
       }

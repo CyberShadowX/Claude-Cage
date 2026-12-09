@@ -1527,8 +1527,6 @@ function App() {
   }, [managementPage]);
   useEffect(() => {
     const key = (event) => {
-      // Workbench shortcuts can stop the event before remote input sees it.
-      window.dispatchEvent(new Event("cage-input-interrupted"));
       const targetEl = event.target instanceof Element ? event.target : null;
       const inDesktopPane = Boolean(targetEl?.closest(".account-desktop-screen, .desktop-screen"));
       const inTerminal = Boolean(targetEl?.closest(".terminal-view, .xterm"));
@@ -1642,7 +1640,6 @@ function App() {
       return remote.current?.edit(command) || false;
     };
     window.cageWorkbenchAction = async (command) => {
-      window.dispatchEvent(new Event("cage-input-interrupted"));
       if (document.querySelector("[data-environment-dialog]")) {
         if (command === "closeTab") document.dispatchEvent(new Event("cage-close-modal"));
         return;

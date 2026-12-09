@@ -25,7 +25,6 @@ const { browser, page, errors, state } = await createWorkbench({
       Object.defineProperty(navigator, "platform", { value: "Win32" });
       window.chrome ??= {};
       window.chrome.webview = {};
-      window.cageNativeIMEAvailable = true;
       window.EventSource = class extends EventTarget {
         constructor() { super(); queueMicrotask(() => this.onopen?.()); }
         close() {}

@@ -36,5 +36,9 @@
     "uploadHostFiles",
     "workbenchReady"
   ],
-  "unsupported": {}
+  "unsupported": {
+    "remoteInput": {
+      "windows": "Windows composes inside the WebView2 page. A Win32 edit beside that view dropped Microsoft Pinyin's first key (#940) and stalled built-in browser composition (#1552). macOS and Linux still use their native input controls."
+    }
+  }
 }
