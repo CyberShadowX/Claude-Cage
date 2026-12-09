@@ -374,13 +374,15 @@ func TestRuntimeUsesConfiguredResolvers(t *testing.T) {
 	}
 }
 
-func TestRuntimeEnablesTopLevelIPv6OnlyForIPv6LiteralNodes(t *testing.T) {
+// A hostname may publish AAAA records only, such as an IPv6-only relay VPS,
+// so it needs top-level ipv6 just like an IPv6 literal. IPv4 literals do not.
+func TestRuntimeEnablesTopLevelIPv6ForNodesThatMayNeedIt(t *testing.T) {
 	cases := []struct {
 		name     string
 		server   string
 		wantIPv6 bool
 	}{
-		{name: "domain", server: "node.example.com", wantIPv6: false},
+		{name: "domain", server: "node.example.com", wantIPv6: true},
 		{name: "ipv4", server: "203.0.113.10", wantIPv6: false},
 		{name: "ipv4-mapped-ipv6", server: "::ffff:203.0.113.10", wantIPv6: false},
 		{name: "ipv6-literal", server: "2001:db8::10", wantIPv6: true},
@@ -394,14 +396,7 @@ func TestRuntimeEnablesTopLevelIPv6OnlyForIPv6LiteralNodes(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.Selected = s.Sources[0].Nodes[0].ID
-			b, err := s.Runtime(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			var cfg map[string]any
-			if err := yaml.Unmarshal(b, &cfg); err != nil {
-				t.Fatal(err)
-			}
+			cfg := runtimeConfig(t, s)
 			if got, _ := cfg["ipv6"].(bool); got != tc.wantIPv6 {
 				t.Fatalf("top-level ipv6=%v, want %v", got, tc.wantIPv6)
 			}
@@ -409,28 +404,29 @@ func TestRuntimeEnablesTopLevelIPv6OnlyForIPv6LiteralNodes(t *testing.T) {
 			if dnsIPv6, _ := dnsCfg["ipv6"].(bool); dnsIPv6 {
 				t.Fatalf("dns.ipv6 must always stay false, got %v", dnsCfg["ipv6"])
 			}
+			for _, proxy := range runtimeProxies(t, cfg) {
+				version, set := proxy["ip-version"]
+				if tc.wantIPv6 && version != "ipv4-prefer" {
+					t.Fatalf("with ipv6 on, node %v must prefer IPv4, got ip-version=%v", proxy["name"], version)
+				}
+				if !tc.wantIPv6 && set {
+					t.Fatalf("with ipv6 off, node %v must keep its imported fields, got ip-version=%v", proxy["name"], version)
+				}
+			}
 		})
 	}
 }
 
-// Top-level ipv6 is global to the core (domain-named nodes then resolve AAAA
-// and may dial over the host's IPv6), so only the selected route may turn it on.
+// Top-level ipv6 is global to the core (hostname nodes then resolve AAAA), so
+// only the selected route may turn it on.
 func TestRuntimeIPv6FollowsSelectedRouteOnly(t *testing.T) {
 	topIPv6 := func(t *testing.T, s Store) bool {
 		t.Helper()
-		b, err := s.Runtime(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		var cfg map[string]any
-		if err := yaml.Unmarshal(b, &cfg); err != nil {
-			t.Fatal(err)
-		}
-		got, _ := cfg["ipv6"].(bool)
+		got, _ := runtimeConfig(t, s)["ipv6"].(bool)
 		return got
 	}
 	s, _ := Load(t.TempDir())
-	raw := `proxies: [{name: v4, type: socks5, server: node.example.com, port: 1080}, {name: v6, type: socks5, server: "2001:db8::10", port: 1080}, {name: via, type: socks5, server: 203.0.113.10, port: 1080, dialer-proxy: v6}]`
+	raw := `proxies: [{name: v4, type: socks5, server: 198.51.100.20, port: 1080}, {name: v6, type: socks5, server: "2001:db8::10", port: 1080}, {name: named, type: socks5, server: relay.example.com, port: 1080}, {name: via, type: socks5, server: 203.0.113.10, port: 1080, dialer-proxy: v6}, {name: via-named, type: socks5, server: 203.0.113.11, port: 1080, dialer-proxy: named}]`
 	if err := s.Import("r", "", []byte(raw), "r", 0, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -440,18 +436,118 @@ func TestRuntimeIPv6FollowsSelectedRouteOnly(t *testing.T) {
 	}
 	s.Selected = ids["v4"]
 	if topIPv6(t, s) {
-		t.Fatal("an unselected IPv6-literal node enabled IPv6 for the domain-named selected node")
+		t.Fatal("unselected IPv6-literal or hostname nodes enabled IPv6 for an IPv4-literal route")
 	}
 	s.Selected = ids["v6"]
 	if !topIPv6(t, s) {
 		t.Fatal("selected IPv6-literal node needs top-level ipv6")
 	}
+	s.Selected = ids["named"]
+	if !topIPv6(t, s) {
+		t.Fatal("selected hostname node may be IPv6-only and needs top-level ipv6")
+	}
 	s.Selected = ids["via"]
 	if !topIPv6(t, s) {
 		t.Fatal("an IPv6-literal hop on the selected route needs top-level ipv6")
 	}
+	s.Selected = ids["via-named"]
+	if !topIPv6(t, s) {
+		t.Fatal("a hostname relay on the selected route needs top-level ipv6")
+	}
 	s.Selected, s.Chain = ids["v4"], []string{ids["v4"]}
 	if topIPv6(t, s) {
-		t.Fatal("explicit chain without IPv6 literals must keep ipv6 off")
+		t.Fatal("explicit chain of IPv4 literals must keep ipv6 off")
 	}
+}
+
+// An ip-version set in the imported node is the owner's choice and survives
+// the IPv4 preference Cage adds once top-level ipv6 is on.
+func TestRuntimeKeepsImportedIPVersion(t *testing.T) {
+	s, _ := Load(t.TempDir())
+	raw := `proxies: [{name: own, type: socks5, server: relay.example.com, port: 1080, ip-version: ipv6-prefer}, {name: plain, type: socks5, server: other.example.com, port: 1080}]`
+	if err := s.Import("r", "", []byte(raw), "r", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.Selected = s.Sources[0].Nodes[0].ID
+	want := map[string]string{s.Sources[0].Nodes[0].ID: "ipv6-prefer", s.Sources[0].Nodes[1].ID: "ipv4-prefer"}
+	for _, proxy := range runtimeProxies(t, runtimeConfig(t, s)) {
+		name, _ := proxy["name"].(string)
+		if expected, ok := want[name]; ok && proxy["ip-version"] != expected {
+			t.Fatalf("node %s ip-version=%v, want %s", name, proxy["ip-version"], expected)
+		}
+	}
+}
+
+// A relay pool member may be an IPv6-only relay VPS addressed by hostname.
+// Runtime copies made for account routes must prefer IPv4 as well.
+func TestRuntimeIPv6CoversRelayPoolMembers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		relay    string
+		wantIPv6 bool
+	}{
+		{name: "hostname-member", relay: "relay.example.com", wantIPv6: true},
+		{name: "ipv4-members", relay: "198.51.100.2", wantIPv6: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := Load(t.TempDir())
+			relays := fmt.Sprintf("proxies: [{name: r1, type: http, server: 198.51.100.1, port: 8080}, {name: r2, type: http, server: %q, port: 8080}]", tc.relay)
+			if err := s.Import("relays", "", []byte(relays), "relays", 0, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Import("home", "", []byte("proxies: [{name: exit, type: socks5, server: 203.0.113.10, port: 1080}]"), "home", 0, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetRouteHops([]RouteHop{{Relay: &RelayGroup{Strategy: RelayStrategyFallback, SourceID: "relays"}}, {NodeID: s.Sources[1].Nodes[0].ID}}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := runtimeConfig(t, s)
+			if got, _ := cfg["ipv6"].(bool); got != tc.wantIPv6 {
+				t.Fatalf("top-level ipv6=%v, want %v", got, tc.wantIPv6)
+			}
+			routeCopies := 0
+			for _, proxy := range runtimeProxies(t, cfg) {
+				name, _ := proxy["name"].(string)
+				if strings.HasPrefix(name, "route-") {
+					routeCopies++
+				}
+				if _, set := proxy["ip-version"]; set != tc.wantIPv6 {
+					t.Fatalf("node %s ip-version=%v with ipv6=%v", name, proxy["ip-version"], tc.wantIPv6)
+				}
+			}
+			if routeCopies == 0 {
+				t.Fatal("expected a runtime copy for the relayed exit's account route")
+			}
+		})
+	}
+}
+
+func runtimeConfig(t *testing.T, s Store) map[string]any {
+	t.Helper()
+	b, err := s.Runtime(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := yaml.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func runtimeProxies(t *testing.T, cfg map[string]any) []map[string]any {
+	t.Helper()
+	items, _ := cfg["proxies"].([]any)
+	if len(items) == 0 {
+		t.Fatal("runtime has no proxies")
+	}
+	proxies := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		proxy, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("invalid runtime proxy %v", item)
+		}
+		proxies = append(proxies, proxy)
+	}
+	return proxies
 }

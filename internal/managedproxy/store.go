@@ -512,12 +512,15 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 	// Infrastructure DNS bootstraps only the core's server domains. Guest DNS
 	// remains behind Cage Egress, and there is no host-system resolver fallback.
 	// Top-level ipv6 (mihomo v1.19.33: resolver.DisableIPv6 = !ipv6, global to
-	// the core) also makes every proxy server domain resolve AAAA and dial over
-	// IPv6. It is enabled only when a node on the selected route uses a
-	// literal IPv6 server address, so the core can dial that hop; other loaded
-	// nodes never turn it on. dns.ipv6 only controls AAAA answers of the core's
-	// own DNS listener (none is configured) and stays false. Cage Egress keeps
-	// blocking all guest IPv6 and enforcing IPv4 exits.
+	// the core) lets proxy server hostnames resolve AAAA and dial over IPv6.
+	// It is enabled only when a node on the selected route may need IPv6: an
+	// IPv6 literal server, or a hostname, which can publish AAAA records only
+	// (an IPv6-only relay VPS). Every node then uses ipv4-prefer, so dual-stack
+	// servers are dialed over IPv4 first. Other loaded nodes never turn it on.
+	// dns.ipv6 only controls AAAA answers of the core's own DNS listener (none
+	// is configured) and stays false. Cage Egress keeps blocking all guest
+	// IPv6 and enforcing IPv4 exits.
+	ipv6 := resolvedRouteMayNeedIPv6(hops, originals)
 	dns := map[string]any{"enable": true, "ipv6": false, "use-hosts": false, "use-system-hosts": false, "default-nameserver": s.NodeResolvers(), "proxy-server-nameserver": s.NodeResolvers(), "nameserver": s.coreNameservers()}
 	policies, err := s.sourceDNSPolicies(blocked)
 	if err != nil {
@@ -526,7 +529,7 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 	if len(policies) > 0 {
 		dns["proxy-server-nameserver-policy"] = policies
 	}
-	config := map[string]any{"mixed-port": s.Port, "bind-address": "127.0.0.1", "allow-lan": false, "skip-auth-prefixes": []string{}, "mode": "rule", "ipv6": resolvedRouteHasIPv6Server(hops, originals), "log-level": "warning", "find-process-mode": "off", "external-controller-unix": socketPath, "tun": map[string]any{"enable": false}, "dns": dns, "geo-auto-update": false, "profile": map[string]any{"store-selected": false}}
+	config := map[string]any{"mixed-port": s.Port, "bind-address": "127.0.0.1", "allow-lan": false, "skip-auth-prefixes": []string{}, "mode": "rule", "ipv6": ipv6, "log-level": "warning", "find-process-mode": "off", "external-controller-unix": socketPath, "tun": map[string]any{"enable": false}, "dns": dns, "geo-auto-update": false, "profile": map[string]any{"store-selected": false}}
 	// An explicit environment chain can override imported dialers. Named
 	// account routes retain the node's imported chain, including dependent hops.
 	targets := map[string]string{}
@@ -568,6 +571,9 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 		}
 	}
 	config["proxy-groups"] = s.relayProxyGroups(hops, blocked, accountTarget)
+	if ipv6 {
+		preferIPv4(proxies)
+	}
 	config["proxies"] = proxies
 	config["authentication"] = auth
 	config["rules"] = append(rules, "MATCH,REJECT")
@@ -577,16 +583,33 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 	return yaml.Marshal(config)
 }
 
-func routeHasIPv6Server(route []string, nodes map[string]map[string]any) bool {
+// routeMayNeedIPv6 reports whether a node on the route may be reachable only
+// over IPv6. IPv4 literals never are; a hostname may publish AAAA records only.
+func routeMayNeedIPv6(route []string, nodes map[string]map[string]any) bool {
 	for _, id := range route {
 		server, _ := nodes[id]["server"].(string)
 		server = strings.TrimSpace(server)
 		if strings.HasPrefix(server, "[") && strings.HasSuffix(server, "]") {
 			server = server[1 : len(server)-1]
 		}
-		if addr, err := netip.ParseAddr(server); err == nil && addr.Is6() && !addr.Is4In6() {
+		if server == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(server)
+		if err != nil || addr.Is6() && !addr.Is4In6() {
 			return true
 		}
 	}
 	return false
+}
+
+// preferIPv4 dials dual-stack servers over IPv4 first once top-level ipv6 is
+// on; IPv6 serves servers without IPv4 or a stalled IPv4 attempt. An imported
+// ip-version is the node owner's choice and stays unchanged.
+func preferIPv4(proxies []map[string]any) {
+	for _, proxy := range proxies {
+		if _, set := proxy["ip-version"]; !set {
+			proxy["ip-version"] = "ipv4-prefer"
+		}
+	}
 }
