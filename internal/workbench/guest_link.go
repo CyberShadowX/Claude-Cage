@@ -74,27 +74,16 @@ var errSSHUnavailable = errors.New("找不到可信的 OpenSSH 客户端（ssh�
 // ssh prepares an SSH process to the environment. forwarding keeps the
 // forwards the arguments ask for; everything else refuses them.
 func (g *guestLink) ssh(ctx context.Context, forwarding bool, args ...string) *exec.Cmd {
-	if err := g.preauth.wait(ctx); err != nil {
-		return failedSSHCommand(ctx, sshExecutable(), err)
-	}
 	return g.sshProgram(ctx, sshExecutable(), "-q", forwarding, args...)
 }
 
 // sshReporting is ssh for a connection whose caller explains its failure.
-// VERBOSE includes the INFO handshake lines and the authentication line the
-// caller uses to tell a finished handshake from one that never authenticated.
-// The caller classifies the bounded output rather than exposing it.
-// The caller already holds the pre-auth gate.
+// VERBOSE includes the INFO handshake lines and the "Authenticated to" line
+// Windows OpenSSH prints from ssh_userauth2, so the browser dial can leave
+// the handshake gate without waiting for the process to exit. The caller
+// classifies the bounded output rather than exposing it.
 func (g *guestLink) sshReporting(ctx context.Context, program string, args ...string) *exec.Cmd {
 	return g.sshProgram(ctx, program, "-oLogLevel=VERBOSE", false, args...)
-}
-
-func failedSSHCommand(ctx context.Context, program string, err error) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, program)
-	cmd.Err = err
-	cmd.Env = sshEnvironment()
-	host.HideCommandWindow(cmd)
-	return cmd
 }
 
 func (g *guestLink) sshProgram(ctx context.Context, program, verbosity string, forwarding bool, args ...string) *exec.Cmd {

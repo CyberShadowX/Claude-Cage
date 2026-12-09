@@ -27,26 +27,25 @@ func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// One handshake at a time. Concurrent health and reconnect calls wait,
-	// and after a pre-auth failure they do not open another sshd connection.
-	_, release, err := s.link().preauth.begin(ctx)
+	// One browser handshake at a time. The next dial starts when this one
+	// authenticates or the process ends. Other management SSH is not held.
+	release, err := s.link().preauth.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	handed := false
 	defer func() {
 		if !handed {
-			release(false)
+			release()
 		}
 	}()
 	processContext, cancel := context.WithCancel(lifetime)
-	// sshReporting does not wait on the gate: this call already holds it.
 	cmd := s.link().sshReporting(processContext, browserSSHProgram(), "-T", "-W", "127.0.0.1:18500", s.sshTarget())
 	cmd.WaitDelay = 2 * time.Second
 	stderr := &browserSSHStderr{}
 	local, remote := net.Pipe()
 	conn := &browserSSHConnection{Conn: local, cancel: cancel}
-	stderr.onAuth = func() { conn.endPreauth(false) }
+	stderr.onAuth = conn.releaseGate
 	cmd.Stderr = stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -95,7 +94,7 @@ func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context)
 		// The reason is in place before the reader sees the end.
 		failure := classifyBrowserSSH(stderr.String(), waitErr)
 		conn.fail(failure)
-		conn.endPreauth(sshPreauthFailure(stderr.String(), failure, conn.delivered()))
+		conn.releaseGate()
 		_ = remote.Close()
 		<-written
 	}()
@@ -111,12 +110,11 @@ type browserSSHConnection struct {
 	cancel  context.CancelFunc
 	closers []io.Closer
 	once    sync.Once
-	release func(bool)
+	release func()
 
 	mu      sync.Mutex
 	closed  bool  // closed by its user: whatever SSH reports later is expected
 	failure error // why SSH ended the connection, when it failed
-	sawData bool  // browser bytes mean the SSH handshake already authenticated
 }
 
 func (c *browserSSHConnection) Close() error {
@@ -147,22 +145,15 @@ func (c *browserSSHConnection) fail(failure *browserSSHFailure) {
 	}
 }
 
-func (c *browserSSHConnection) delivered() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.sawData
-}
-
-// endPreauth releases the shared handshake. The first observation wins:
-// application data or an authentication line is success, and a handshake
-// that ended before either is the pre-auth failure the gate backs off from.
-func (c *browserSSHConnection) endPreauth(preauth bool) {
+// releaseGate opens the browser handshake gate. Authentication, the first
+// browser bytes, and process exit all call it; the first one wins.
+func (c *browserSSHConnection) releaseGate() {
 	c.mu.Lock()
 	release := c.release
 	c.release = nil
 	c.mu.Unlock()
 	if release != nil {
-		release(preauth)
+		release()
 	}
 }
 
@@ -183,10 +174,7 @@ func (c *browserSSHConnection) explain(err error) error {
 func (c *browserSSHConnection) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		c.mu.Lock()
-		c.sawData = true
-		c.mu.Unlock()
-		c.endPreauth(false)
+		c.releaseGate()
 	}
 	return n, c.explain(err)
 }
@@ -211,7 +199,7 @@ func (w *browserSSHStderr) Write(p []byte) (int, error) {
 	if room := browserSSHStderrLimit - len(w.data); room > 0 {
 		w.data = append(w.data, p[:min(room, len(p))]...)
 	}
-	notify := !w.authed && strings.Contains(strings.ToLower(string(w.data)), "authenticated to")
+	notify := !w.authed && sshAuthenticated(string(w.data))
 	if notify {
 		w.authed = true
 	}
