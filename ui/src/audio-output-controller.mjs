@@ -17,6 +17,8 @@ export class AudioOutput {
     };
     this.active = false;
     this.demand = false;
+    this.demandControl = false;
+    this.unlocked = false;
     this.volume = 1;
     this.generation = 0;
     this.context = null;
@@ -46,6 +48,14 @@ export class AudioOutput {
   }
   activate() {
     if (this.disposed || !this.active) return;
+    // The first successful resume unlocks the device. Later clicks must not
+    // resume it again while the guest is silent, or CoreAudio starts and stops
+    // on every key.
+    if (this.unlocked) {
+      this.connect();
+      if (this.demand) this.resumeForDemand();
+      return;
+    }
     try {
       this.ensureContext();
       // Call resume directly from the pointer/key handler, before awaiting any
@@ -55,7 +65,7 @@ export class AudioOutput {
       else if (this.demand) this.onState("blocked");
       else this.onState("idle");
       void resume.then(() => {
-        if (this.disposed || !this.active) return;
+        if (this.disposed || !this.active || this.unlocked) return;
         if (this.context.state === "running") this.finishUnlock();
         else if (this.demand) this.onState("blocked");
       }).catch(() => { if (this.demand) this.onState("blocked"); else this.onState("idle"); });
@@ -68,12 +78,23 @@ export class AudioOutput {
     if (this.finishing) return;
     this.finishing = true;
     try {
+      this.unlocked = true;
       this.connect();
       if (!this.demand) this.suspendPlayback();
       else if (this.context.state !== "running") this.onState("blocked");
     } finally {
       this.finishing = false;
     }
+  }
+  resumeForDemand() {
+    try {
+      this.ensureContext();
+      void this.context.resume().then(() => {
+        if (!this.demand || this.disposed || !this.active) return;
+        if (this.context.state === "running") this.onState("playing");
+        else this.onState("blocked");
+      }).catch(() => this.onState("blocked"));
+    } catch { this.onState("unsupported"); }
   }
   ensureContext() {
     if (this.context) return;
@@ -90,14 +111,7 @@ export class AudioOutput {
     this.demand = Boolean(demand);
     if (this.disposed || !this.active) return;
     if (this.demand) {
-      try {
-        this.ensureContext();
-        void this.context.resume().then(() => {
-          if (!this.demand || this.disposed || !this.active) return;
-          if (this.context.state === "running") this.onState("playing");
-          else this.onState("blocked");
-        }).catch(() => this.onState("blocked"));
-      } catch { this.onState("unsupported"); }
+      this.resumeForDemand();
       return;
     }
     this.suspendPlayback();
@@ -152,7 +166,7 @@ export class AudioOutput {
       if (!live()) return;
       if (format.format !== "s16le" || format.sample_rate !== 48000 || format.channels !== 2) throw new Error("声音格式不兼容");
       this.onError("");
-      const socket = new this.deps.WebSocket(this.deps.socketURL("/audio"));
+      const socket = new this.deps.WebSocket(this.deps.socketURL("/audio?demand=1"));
       socket.binaryType = "arraybuffer";
       this.socket = socket;
       let confirmed = false;
@@ -164,10 +178,17 @@ export class AudioOutput {
           catch { socket.close(); return; }
           if (header.format) {
             confirmed = header.format === "s16le" && header.sample_rate === 48000 && header.channels === 2;
-            if (!confirmed) socket.close();
+            if (!confirmed) { socket.close(); return; }
+            // demand:true is the negotiated hello. An older server omits it and
+            // keeps sending PCM, which this client plays without waiting.
+            this.demandControl = header.demand === true;
+            if (!this.demandControl) this.applyDemand(true);
             return;
           }
-          if (typeof header.demand === "boolean") this.applyDemand(header.demand);
+          if (typeof header.demand === "boolean") {
+            this.demandControl = true;
+            this.applyDemand(header.demand);
+          }
           return;
         }
         if (confirmed && this.demand) {

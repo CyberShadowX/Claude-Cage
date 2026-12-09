@@ -15,9 +15,17 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 )
 
-// The guest bridge blocks in pactl subscribe until something is playing, then
-// runs parec. linuxTemplate rewrites the monitor name with the guest profile.
-const audioOutputCommand = "exec /usr/bin/python3 -I - --device=null.monitor"
+// Clients that send demand=1 understand demand frames. Everyone else, including
+// an older workbench reached through the remote gateway, keeps the continuous
+// parec stream and the original websocket messages.
+const (
+	audioLegacyCommand = "exec /usr/bin/parec --server=unix:/run/audio-output/native --record --raw --format=s16le --rate=48000 --channels=2 --device=null.monitor --latency-msec=20"
+	audioOutputCommand = "exec /usr/bin/python3 -I - --device=null.monitor"
+)
+
+func audioClientWantsDemand(r *http.Request) bool {
+	return r.URL.Query().Get("demand") == "1"
+}
 
 const (
 	audioFrameDemand byte = 1
@@ -56,46 +64,55 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 	s.audioClients++
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.audioClients--; s.mu.Unlock() }()
+	demand := audioClientWantsDemand(r)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	command, renderErr := s.linuxTemplate(audioOutputCommand)
+	remote := audioLegacyCommand
+	if demand {
+		remote = audioOutputCommand
+	}
+	command, renderErr := s.linuxTemplate(remote)
 	if renderErr != nil {
 		http.Error(w, "音频创建配置无效", http.StatusConflict)
 		return
 	}
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
-		return
+	var stdin io.WriteCloser
+	var err error
+	if demand {
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			http.Error(w, "声音连接未能建立", http.StatusBadGateway)
+			return
+		}
+		defer stdin.Close()
 	}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
-		_ = stdin.Close()
 		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
 		return
 	}
 	if err = cmd.Start(); err != nil {
-		_ = stdin.Close()
 		_ = pipe.Close()
 		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
 		return
 	}
-	defer func() { cancel(); _ = stdin.Close(); _ = pipe.Close(); _ = cmd.Wait() }()
-	// python3 reads the program from stdin until EOF, then runs it. The
-	// bridge writes nothing until that program is running.
-	if _, err = io.WriteString(stdin, cage.GuestAudioOutputScript()); err != nil {
-		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
-		return
+	defer func() { cancel(); _ = pipe.Close(); _ = cmd.Wait() }()
+	if demand {
+		// python3 reads the program from stdin until EOF, then runs it.
+		if _, err = io.WriteString(stdin, cage.GuestAudioOutputScript()); err != nil {
+			http.Error(w, "声音连接未能建立", http.StatusBadGateway)
+			return
+		}
+		if err = stdin.Close(); err != nil {
+			http.Error(w, "声音连接未能建立", http.StatusBadGateway)
+			return
+		}
 	}
-	if err = stdin.Close(); err != nil {
-		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
-		return
-	}
-	s.streamAudio(w, r.WithContext(ctx), pipe)
+	s.streamAudio(w, r.WithContext(ctx), pipe, demand)
 }
 
-func (s *Server) streamAudio(w http.ResponseWriter, r *http.Request, source io.ReadCloser) {
+func (s *Server) streamAudio(w http.ResponseWriter, r *http.Request, source io.ReadCloser, demand bool) {
 	defer source.Close()
 	ws, err := s.upgradeWithCompression(w, r, true)
 	if err != nil {
@@ -108,7 +125,7 @@ func (s *Server) streamAudio(w http.ResponseWriter, r *http.Request, source io.R
 	}
 	ws.EnableWriteCompression(false)
 	_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	if ws.WriteJSON(audioFormat) != nil {
+	if writeAudioHello(ws, demand) != nil {
 		return
 	}
 	// Reading is necessary to observe the client disconnect. The client sends
@@ -117,7 +134,11 @@ func (s *Server) streamAudio(w http.ResponseWriter, r *http.Request, source io.R
 	go func() {
 		defer close(done)
 		defer ws.Close()
-		_ = sendAudioPCM(ws, source)
+		if demand {
+			_ = sendAudioFrames(ws, source)
+			return
+		}
+		_ = sendRawAudioPCM(ws, source)
 	}()
 	defer func() { _ = source.Close(); _ = ws.Close(); <-done }()
 	// The stream is output-only. Do not read/decompress incoming data: a wire
@@ -149,7 +170,7 @@ func readAudioFrame(r io.Reader) (byte, []byte, error) {
 	if kind != audioFrameDemand && kind != audioFramePCM {
 		return 0, nil, errors.New("invalid audio frame")
 	}
-	if kind == audioFrameDemand && n > 64 || kind == audioFramePCM && n > audioFrameMax {
+	if (kind == audioFrameDemand && n > 64) || (kind == audioFramePCM && n > audioFrameMax) {
 		return 0, nil, errors.New("invalid audio frame")
 	}
 	payload := make([]byte, n)
@@ -159,7 +180,37 @@ func readAudioFrame(r io.Reader) (byte, []byte, error) {
 	return kind, payload, nil
 }
 
-func sendAudioPCM(ws *websocket.Conn, source io.Reader) error {
+func writeAudioHello(ws *websocket.Conn, demand bool) error {
+	if !demand {
+		return ws.WriteJSON(audioFormat)
+	}
+	return ws.WriteJSON(struct {
+		Format     string `json:"format"`
+		SampleRate int    `json:"sample_rate"`
+		Channels   int    `json:"channels"`
+		Demand     bool   `json:"demand"`
+	}{audioFormat.Format, audioFormat.SampleRate, audioFormat.Channels, true})
+}
+
+func sendRawAudioPCM(ws *websocket.Conn, source io.Reader) error {
+	packet := make([]byte, audioFrameMax)
+	for {
+		n, err := io.ReadFull(source, packet)
+		n -= n % 4
+		if n > 0 {
+			ws.EnableWriteCompression(audioPCMSilent(packet[:n]))
+			_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if writeErr := ws.WriteMessage(websocket.BinaryMessage, packet[:n]); writeErr != nil {
+				return writeErr
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func sendAudioFrames(ws *websocket.Conn, source io.Reader) error {
 	for {
 		kind, payload, err := readAudioFrame(source)
 		if err != nil {
@@ -168,13 +219,15 @@ func sendAudioPCM(ws *websocket.Conn, source io.Reader) error {
 		switch kind {
 		case audioFrameDemand:
 			var demand struct {
-				Demand bool `json:"demand"`
+				Demand *bool `json:"demand"`
 			}
-			if json.Unmarshal(payload, &demand) != nil || !json.Valid(payload) {
+			if json.Unmarshal(payload, &demand) != nil || demand.Demand == nil {
 				return errors.New("invalid audio demand")
 			}
 			_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			if writeErr := ws.WriteJSON(demand); writeErr != nil {
+			if writeErr := ws.WriteJSON(struct {
+				Demand bool `json:"demand"`
+			}{Demand: *demand.Demand}); writeErr != nil {
 				return writeErr
 			}
 		case audioFramePCM:

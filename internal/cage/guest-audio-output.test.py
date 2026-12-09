@@ -1,6 +1,8 @@
 import importlib.util
 import io
+import os
 import struct
+import threading
 import unittest
 from pathlib import Path
 
@@ -121,6 +123,39 @@ Sink Input #6
         self.assertEqual(raw[4:4 + length], b'{"demand":false}')
         self.assertEqual(raw[4 + length:], b"")
         self.assertEqual(bridge.spawned, [])
+
+    def test_reader_hangup_stops_idle_bridge(self):
+        read_fd, write_fd = os.pipe()
+        stdout = os.fdopen(write_fd, "wb", buffering=0)
+        bridge = MOD.AudioOutputBridge(
+            "null", "null.monitor", query_fn=lambda: False, spawn=lambda: FakeCapture(), stdout=stdout,
+        )
+        finished = threading.Event()
+
+        def target():
+            try:
+                bridge.run(start_subscriber=False)
+            finally:
+                finished.set()
+
+        thread = threading.Thread(target=target)
+        thread.start()
+        try:
+            header = os.read(read_fd, 4)
+            length = struct.unpack(">I", header)[0] & 0xFFFFFF
+            os.read(read_fd, length)
+            os.close(read_fd)
+            read_fd = -1
+            self.assertTrue(finished.wait(2), "idle bridge kept running after the host closed the pipe")
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+            self.assertFalse(bridge.is_active())
+        finally:
+            bridge.stop()
+            if read_fd >= 0:
+                os.close(read_fd)
+            stdout.close()
+            thread.join(timeout=2)
 
     def test_subscribe_interest_is_playback_only(self):
         for line in ["Event 'new' on sink-input #1", "Event 'remove' on sink #0"]:

@@ -86,8 +86,9 @@ test("silent guest suspends the host audio device and does not play PCM", async 
     await flush();
     await flush();
     assert.equal(h.sockets.length, 1, "the watcher socket stays up so playback can start later");
+    assert.equal(h.sockets[0].url, "ws://localhost:17777/api/audio?demand=1");
     const ws = h.sockets[0];
-    ws.onmessage({ data: JSON.stringify({ format: "s16le", sample_rate: 48000, channels: 2 }) });
+    ws.onmessage({ data: JSON.stringify({ format: "s16le", sample_rate: 48000, channels: 2, demand: true }) });
     ws.onmessage({ data: JSON.stringify({ demand: false }) });
     await flush();
     assert.equal(h.context.state, "suspended");
@@ -109,7 +110,7 @@ test("guest playback resumes the host audio device and forwards PCM", async () =
     await flush();
     await flush();
     const ws = h.sockets[0];
-    ws.onmessage({ data: JSON.stringify({ format: "s16le", sample_rate: 48000, channels: 2 }) });
+    ws.onmessage({ data: JSON.stringify({ format: "s16le", sample_rate: 48000, channels: 2, demand: true }) });
     ws.onmessage({ data: JSON.stringify({ demand: false }) });
     await flush();
     const suspends = h.context.suspends;
@@ -126,6 +127,44 @@ test("guest playback resumes the host audio device and forwards PCM", async () =
     assert.equal(h.context.state, "suspended");
     assert.equal(h.states.at(-1), "idle");
     assert.equal(ws.closed, false);
+  } finally {
+    h.output.close();
+  }
+});
+
+test("an older server without demand still plays continuous PCM", async () => {
+  const h = createHarness();
+  try {
+    h.output.setActive(true);
+    await flush();
+    await flush();
+    const ws = h.sockets[0];
+    ws.onmessage({ data: JSON.stringify({ format: "s16le", sample_rate: 48000, channels: 2 }) });
+    await flush();
+    const frame = new ArrayBuffer(8);
+    ws.onmessage({ data: frame });
+    assert.equal(h.posted.at(-1), frame);
+    assert.equal(h.states.at(-1), "playing");
+    assert.equal(h.context.state, "running");
+    assert.equal(ws.closed, false);
+  } finally {
+    h.output.close();
+  }
+});
+
+test("idle clicks do not resume the host audio device again", async () => {
+  const h = createHarness();
+  try {
+    h.output.setActive(true);
+    await flush();
+    await flush();
+    const resumes = h.context.resumes;
+    assert.equal(h.context.state, "suspended");
+    h.output.activate();
+    h.output.activate();
+    await flush();
+    assert.equal(h.context.resumes, resumes);
+    assert.equal(h.context.state, "suspended");
   } finally {
     h.output.close();
   }

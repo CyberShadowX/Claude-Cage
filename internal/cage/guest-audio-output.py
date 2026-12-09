@@ -12,6 +12,7 @@ host timeline does not jump.
 import json
 import os
 import re
+import select
 import signal
 import struct
 import subprocess
@@ -150,6 +151,7 @@ class AudioOutputBridge:
         self._inactive_since = None
         self._sub_proc = None
         self._capture = None
+        self._watch_wake = None
 
     def is_active(self):
         with self._state_lock:
@@ -310,10 +312,52 @@ class AudioOutputBridge:
             if chunk:
                 self._write(FRAME_PCM, chunk)
 
+    def _watch_stdout(self, fd, wake_read):
+        """Exit when the host closes the SSH pipe.
+
+        Idle playback writes nothing, and a non-PTY sshd does not signal this
+        process when the local ssh is killed. Linux reports POLLERR on the
+        write end once the read end is gone; POLLHUP is watched as well.
+        """
+        poller = select.poll()
+        poller.register(fd, select.POLLHUP | select.POLLERR)
+        poller.register(wake_read, select.POLLIN)
+        try:
+            while not self.stop_event.is_set():
+                for ready, mask in poller.poll():
+                    if ready == wake_read:
+                        return
+                    if mask & (select.POLLHUP | select.POLLERR):
+                        self.stop()
+                        return
+        finally:
+            os.close(wake_read)
+
+    def _start_stdout_watch(self):
+        try:
+            fd = self.stdout.fileno()
+        except (AttributeError, OSError, ValueError):
+            return None
+        wake_read, wake_write = os.pipe()
+        os.set_blocking(wake_write, False)
+        self._watch_wake = wake_write
+        return threading.Thread(target=self._watch_stdout, args=(fd, wake_read), name="stdout-watch", daemon=True)
+
     def stop(self):
         self.stop_event.set()
         self.check_event.set()
         self.active_event.set()
+        wake = self._watch_wake
+        if wake is not None:
+            self._watch_wake = None
+            try:
+                os.write(wake, b"\0")
+            except OSError:
+                pass
+            try:
+                os.close(wake)
+            except OSError:
+                pass
         with self._sub_lock:
             proc = self._sub_proc
         if proc is not None:
@@ -333,6 +377,9 @@ class AudioOutputBridge:
         ]
         if start_subscriber:
             threads.append(threading.Thread(target=self._subscribe_loop, name="subscribe", daemon=True))
+        watcher = self._start_stdout_watch()
+        if watcher is not None:
+            threads.append(watcher)
         for thread in threads:
             thread.start()
         try:

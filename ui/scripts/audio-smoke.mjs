@@ -31,7 +31,8 @@ const packet = Buffer.alloc(3840);
 for (let i = 0; i < 960; i++) for (let channel = 0; channel < 2; channel++) packet.writeInt16LE(Math.round(Math.sin(i * 2 * Math.PI * 1000 / 48000) * 10000), i * 4 + channel * 2);
 await page.routeWebSocket("**/api/audio**", socket => {
   connected++; open++;
-  socket.send(JSON.stringify(format));
+  socket.send(JSON.stringify({ ...format, demand: true }));
+  socket.send(JSON.stringify({ demand: true }));
   const timer = setInterval(() => socket.send(packet), 20);
   timers.add(timer);
   socket.onClose(() => { clearInterval(timer); timers.delete(timer); open--; });

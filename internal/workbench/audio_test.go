@@ -45,7 +45,7 @@ func TestAudioStreamsWholeFramesAndClosesOnCancellation(t *testing.T) {
 	finished := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(finished)
-		s.streamAudio(w, r.WithContext(ctx), reader)
+		s.streamAudio(w, r.WithContext(ctx), reader, true)
 	}))
 	defer server.Close()
 	s.origin = server.URL
@@ -92,7 +92,7 @@ func TestAudioIdleDemandDoesNotForwardPCM(t *testing.T) {
 	finished := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(finished)
-		s.streamAudio(w, r.WithContext(ctx), reader)
+		s.streamAudio(w, r.WithContext(ctx), reader, true)
 	}))
 	defer server.Close()
 	s.origin = server.URL
@@ -159,6 +159,52 @@ func TestAudioIdleDemandDoesNotForwardPCM(t *testing.T) {
 	msg = read()
 	if msg.err != nil || msg.kind != websocket.BinaryMessage || !bytes.Equal(msg.data, packet) {
 		t.Fatal("playing stream did not forward PCM", msg.err)
+	}
+	cancel()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("audio handler leaked")
+	}
+}
+
+func TestAudioDemandQuerySelectsTheIdleBridge(t *testing.T) {
+	with := httptest.NewRequest(http.MethodGet, "/api/audio?connection=abc&demand=1", nil)
+	without := httptest.NewRequest(http.MethodGet, "/api/audio?connection=abc", nil)
+	if !audioClientWantsDemand(with) || audioClientWantsDemand(without) {
+		t.Fatalf("demand query with=%v without=%v", audioClientWantsDemand(with), audioClientWantsDemand(without))
+	}
+}
+
+func TestAudioLegacyStreamStaysContinuous(t *testing.T) {
+	s := testServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	finished := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		s.streamAudio(w, r.WithContext(ctx), reader, false)
+	}))
+	defer server.Close()
+	s.origin = server.URL
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Origin": {server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	kind, data, err := ws.ReadMessage()
+	want := []byte("{\"format\":\"s16le\",\"sample_rate\":48000,\"channels\":2}\n")
+	if err != nil || kind != websocket.TextMessage || !bytes.Equal(data, want) {
+		t.Fatalf("legacy hello changed: kind=%d data=%q err=%v", kind, data, err)
+	}
+	packet := bytes.Repeat([]byte{9, 8, 7, 6}, audioFrameMax/4)
+	go func() { _, _ = writer.Write(packet) }()
+	kind, data, err = ws.ReadMessage()
+	if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(data, packet) {
+		t.Fatalf("legacy stream did not stay continuous PCM: kind=%d bytes=%d err=%v", kind, len(data), err)
 	}
 	cancel()
 	select {
