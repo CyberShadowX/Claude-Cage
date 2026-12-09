@@ -14,6 +14,7 @@ ManifestSupportedOS all
 !include x64.nsh
 !include WinVer.nsh
 !include nsDialogs.nsh
+!include "installer-exit-codes.nsh"
 
 !ifndef APP_DIR
   !error "APP_DIR is required"
@@ -777,8 +778,11 @@ Section "Cage" Main
   ClearErrors
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "DesktopShortcut" $DesktopShortcut
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "StartMenuShortcuts" $StartMenuShortcuts
+  ; These values are not InstallLocation. A read-only key fails both, and the
+  ; diagnostic names each one that did not stick.
+  StrCpy $R2 0
   ${If} ${Errors}
-    StrCpy $R0 1
+    StrCpy $R2 1
   ${EndIf}
   File /oname=$PLUGINSDIR\terminal-path.ps1 "..\..\cmd\cage\terminal-path.ps1"
   nsExec::ExecToLog /TIMEOUT=20000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\terminal-path.ps1" -InstallLocation "$INSTDIR" -Action Register'
@@ -788,11 +792,18 @@ Section "Cage" Main
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=3000
   ${EndIf}
   ${If} $R0 == 1
+  ${OrIf} $R2 == 1
   ${OrIf} $R1 != 0
+    StrCpy $HelperExit ""
     ${If} $R0 == 1
       StrCpy $HelperExit "install_location"
-    ${Else}
-      StrCpy $HelperExit ""
+    ${EndIf}
+    ${If} $R2 == 1
+      ${If} $HelperExit == ""
+        StrCpy $HelperExit "shortcut_preferences"
+      ${Else}
+        StrCpy $HelperExit "$HelperExit/shortcut_preferences"
+      ${EndIf}
     ${EndIf}
     ${If} $R1 != 0
       ${If} $HelperExit == ""
@@ -805,7 +816,13 @@ Section "Cage" Main
     Call WriteInstallDiagnostic
     DetailPrint "$(CageSetupRegistration)"
     !insertmacro ReleaseInstallationMutexes
-    SetErrorLevel 2
+    ; /UPDATE has already published the new files. Exit 2 would make
+    ; UpdateInstaller roll them back. The shared code means the files stay.
+    ${If} $UpdateMode == 1
+      SetErrorLevel ${CAGE_EXIT_REGISTRATION_INCOMPLETE}
+    ${Else}
+      SetErrorLevel 2
+    ${EndIf}
     Abort "$(CageSetupRegistration)"
   ${EndIf}
   ${If} $LANGUAGE != $InstallerSystemLanguage

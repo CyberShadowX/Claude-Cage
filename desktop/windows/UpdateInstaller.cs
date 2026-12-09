@@ -89,6 +89,7 @@ internal static class UpdateInstaller
         var installerStarted = false;
         var committed = false;
         var succeeded = false;
+        var registrationIncomplete = false;
         Process? launched = null;
         Mutex? transaction = null;
         try
@@ -175,7 +176,11 @@ internal static class UpdateInstaller
                 installerStarted = true;
                 try { await installer.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(10)); }
                 catch (TimeoutException) { if (!installer.HasExited) installer.Kill(true); await installer.WaitForExitAsync(); throw; }
-                if (installer.ExitCode != 0) throw new IOException($"Windows 安装程序未完成安装（退出码 {installer.ExitCode}）");
+                // installer-exit-codes.nsh: files are published, registration is not.
+                // Any other non-zero code, including 2, still rolls the update back.
+                registrationIncomplete = InstallerExit.PublishedWithIncompleteRegistration(installer.ExitCode);
+                if (installer.ExitCode != 0 && !registrationIncomplete)
+                    throw new IOException($"Windows 安装程序未完成安装（退出码 {installer.ExitCode}）");
             }
             EnsureInstallationComplete(plan.Target);
             Authenticode.SamePublisher(original, targetPublisher);
@@ -205,7 +210,10 @@ internal static class UpdateInstaller
             }
             if (!ready) throw new IOException("新版工作台未能完成启动确认");
             succeeded = true;
-            Result(true, "Cage 已更新至 " + plan.Version);
+            var message = "Cage 已更新至 " + plan.Version;
+            if (registrationIncomplete)
+                message += "。卸载注册或用户 PATH 注册未完成，程序文件已保留。请从安装目录启动，或在普通用户会话中重新注册。";
+            Result(true, message);
             // The currently executing helper cannot delete itself on Windows.
             // Keep this small signed file; the next successful update may remove it.
             return 0;

@@ -92,19 +92,29 @@ func TestRegistrationFailureIsNotReportedAsSuccess(t *testing.T) {
 	saved := strings.Index(reg, "StrCpy $R1 $0")
 	terminalCheck := strings.Index(reg, "$R1 != 0")
 	reasonRegistry := strings.Index(reg, `StrCpy $HelperExit "install_location"`)
+	reasonShortcut := strings.Index(reg, `StrCpy $HelperExit "shortcut_preferences"`)
 	reasonTerminal := strings.Index(reg, `terminal_path:$R1`)
 	failed := strings.Index(reg, `StrCpy $InstallOutcome "failed"`)
 	abort := strings.Index(reg, `Abort "$(CageSetupRegistration)"`)
+	updateMode := strings.Index(reg, `$UpdateMode == 1`)
+	updateLevel := strings.Index(reg, `SetErrorLevel ${CAGE_EXIT_REGISTRATION_INCOMPLETE}`)
 	level := strings.Index(reg, "SetErrorLevel 2")
 	language := strings.Index(reg, "interface-language")
+	shortcutWrite := strings.Index(reg, `WriteRegDWORD HKCU "${UNINSTALL_KEY}" "DesktopShortcut"`)
 	if writeLoc < 0 || readLoc < writeLoc || mismatch < readLoc || helper < mismatch {
 		t.Fatal("InstallLocation must be read back after it is written and before PATH registration")
 	}
 	if pop < helper || saved < pop || terminalCheck < saved || language < terminalCheck {
 		t.Fatal("terminal registration exit code must be checked before the language helper overwrites it")
 	}
-	if reasonRegistry < 0 || reasonTerminal < reasonRegistry || failed < reasonTerminal || level < failed || abort < level {
-		t.Fatal("registration failure must record install_location and terminal_path, mark the outcome failed, and exit non-zero before abort")
+	if reasonRegistry < 0 || reasonShortcut < reasonRegistry || reasonTerminal < reasonShortcut || failed < reasonTerminal || level < failed || abort < level {
+		t.Fatal("registration failure must record install_location, shortcut_preferences and terminal_path, mark the outcome failed, and exit non-zero before abort")
+	}
+	if shortcutWrite < 0 || shortcutWrite > reasonShortcut || strings.Contains(reg[shortcutWrite:reasonShortcut], `StrCpy $R0 1`) {
+		t.Fatal("shortcut value writes must not be recorded as an InstallLocation failure")
+	}
+	if updateMode < 0 || updateLevel < updateMode || level < updateLevel || abort < level {
+		t.Fatal("an update must use the shared registration exit code, and a first install must still exit 2")
 	}
 	failPath := reg[reasonRegistry:abort]
 	if strings.Contains(failPath, "RMDir") || strings.Contains(failPath, `Delete "$INSTDIR`) {
