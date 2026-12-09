@@ -432,7 +432,7 @@ func hopDialers(hops []ResolvedHop, explicit bool) map[string]string {
 	return dialers
 }
 
-func resolvedRouteHasIPv6Server(hops []ResolvedHop, nodes map[string]map[string]any) bool {
+func resolvedRouteMayNeedIPv6(hops []ResolvedHop, nodes map[string]map[string]any) bool {
 	ids := make([]string, 0, len(hops))
 	for _, hop := range hops {
 		if hop.Relay != nil {
@@ -441,7 +441,7 @@ func resolvedRouteHasIPv6Server(hops []ResolvedHop, nodes map[string]map[string]
 			ids = append(ids, hop.NodeID)
 		}
 	}
-	return routeHasIPv6Server(ids, nodes)
+	return routeMayNeedIPv6(ids, nodes)
 }
 
 func (s *Store) refreshRouteHopsForSource(sourceIndex int, updated Source) ([]RouteHop, int, error) {

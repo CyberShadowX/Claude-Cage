@@ -54,6 +54,8 @@ func TestProtocolOptionsSurviveImportStoreAndRuntime(t *testing.T) {
 			}
 			want := original.Proxies[0]
 			want["name"], want["udp"] = loaded.Selected, false
+			// A hostname server turns on top-level ipv6; Cage then prefers IPv4.
+			want["ip-version"] = "ipv4-prefer"
 			// The one field import adds: REALITY's default fingerprint (#1260).
 			want["client-fingerprint"] = "chrome"
 			if !reflect.DeepEqual(generated.Proxies[0], want) {
@@ -107,6 +109,8 @@ func TestVLESSXHTTPYAMLReachesCoreUnchanged(t *testing.T) {
 			}
 			want := original.Proxies[0]
 			want["name"], want["udp"] = s.Selected, false
+			// A hostname server turns on top-level ipv6; Cage then prefers IPv4.
+			want["ip-version"] = "ipv4-prefer"
 			if !reflect.DeepEqual(generated.Proxies[0], want) {
 				t.Fatal("XHTTP transport fields changed before core validation")
 			}
