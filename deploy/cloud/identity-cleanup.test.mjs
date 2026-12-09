@@ -20,8 +20,8 @@ function cleanupStopScript() {
   assert.notEqual(end, -1, "identity-cleanup heredoc not closed");
   const lines = text.slice(bodyStart, end).split("\n").map(line => line.trim()).filter(line =>
     line.startsWith("systemctl stop ") || line.startsWith("if systemctl is-active "));
-  assert.ok(lines.some(line => line.includes("cage-audio.socket") && line.includes("cage-audio.service")),
-    "cleanup must still stop the legacy audio units");
+  assert.ok(lines.some(line => line.includes("audio-output.socket") && line.includes("audio-output.service")),
+    "cleanup must stop the running audio units");
   assert.ok(lines.some(line => /\bssh\b/.test(line) && line.startsWith("systemctl stop ")),
     "cleanup must still stop ssh");
   return `set -eu\n${lines.join("\n")}\necho continued\n`;
@@ -37,7 +37,7 @@ case "$cmd" in
     code=0
     for unit in "$@"; do
       case "$unit" in
-        cage-audio.socket|cage-audio.service)
+        audio-output.socket|audio-output.service)
           if [ "$MODE" = active ]; then continue; fi
           echo "Failed to stop $unit: Unit $unit not loaded." >&2
           if [ "$MODE" = hard ]; then exit 1; fi
@@ -81,15 +81,15 @@ function runStops(mode) {
   }
 }
 
-test("unloaded cage-audio units (systemctl exit 5) do not abort identity cleanup", () => {
+test("unloaded audio-output units (systemctl exit 5) do not abort identity cleanup", () => {
   const result = runStops("missing");
   assert.equal(result.status, 0, `stderr:\n${result.stderr}\ncalls:\n${result.log}`);
   assert.match(result.stdout, /^continued\n/);
-  assert.match(result.stderr, /Unit cage-audio\.socket not loaded/);
-  assert.match(result.stderr, /Unit cage-audio\.service not loaded/);
+  assert.match(result.stderr, /Unit audio-output\.socket not loaded/);
+  assert.match(result.stderr, /Unit audio-output\.service not loaded/);
   assert.match(result.log, /stop ssh\b/);
-  assert.match(result.log, /cage-audio\.socket/);
-  assert.match(result.log, /cage-audio\.service/);
+  assert.match(result.log, /audio-output\.socket/);
+  assert.match(result.log, /audio-output\.service/);
 });
 
 test("a stop failure other than exit 5 still aborts identity cleanup", () => {
