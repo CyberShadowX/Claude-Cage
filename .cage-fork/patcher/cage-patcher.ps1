@@ -177,6 +177,9 @@ function Install-Patched([string]$Out, [string]$Version) {
     $patchedSha = Get-Sha256 $patched
     $officialCopy = Join-Path $Out 'cage.official.exe'
     $current = Get-Sha256 $Backend
+    # After an update was downloaded but not installed, the restored original is
+    # in place while Cage still runs this very build from the trash directory.
+    $script:RunningPatched = [bool](Test-Path $Trash) -and [bool](Get-ChildItem $Trash -File | Where-Object { (Get-Sha256 $_.FullName) -eq $patchedSha })
     if ($current -eq $patchedSha) {
         if (Test-Path $officialCopy) { Write-Record $patchedSha $officialCopy }
         Write-Log "installed backend is already the patched $Version build"
@@ -184,7 +187,9 @@ function Install-Patched([string]$Out, [string]$Version) {
     }
     if (Test-OfficialSignature $Backend) {
         $pending = Join-Path $CageProfile 'updates\download-resume\Cage-setup.exe'
-        if ((Test-Path $pending) -and (Get-Item $pending).LastWriteTime -gt (Get-Date).AddHours(-6)) {
+        # An update for a newer version is downloaded and waiting for the installer.
+        if ((Test-Path $pending) -and (Get-Item $pending).LastWriteTime -gt (Get-Date).AddHours(-6) -and
+            (Get-Item $pending).VersionInfo.ProductVersion -ne $Version) {
             Write-Log 'an update was downloaded recently and is waiting to install; keeping the signed original for now'
             return $false
         }
@@ -222,6 +227,7 @@ function Write-Record([string]$PatchedSha, [string]$OfficialCopy) {
 function Restart-IfJustStarted {
     $serve = Get-ServeProcesses
     if (-not $serve) { Write-Log 'Cage is not running; the patched backend starts with it next time'; return }
+    if ($script:RunningPatched) { Write-Log 'Cage is already running this patched build'; return }
     $started = ($serve | ForEach-Object { $_.CreationDate } | Sort-Object | Select-Object -First 1)
     if (-not $NoRestart -and $started -gt (Get-Date).AddMinutes(-20)) {
         Write-Log 'Cage started within 20 minutes (likely after an update); restarting it on the patched backend'
