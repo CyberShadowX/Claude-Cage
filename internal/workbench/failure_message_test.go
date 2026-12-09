@@ -62,6 +62,18 @@ func TestExecutionFailureNamesUnmountablePath(t *testing.T) {
 	}
 }
 
+func TestUnmountedShareFailureStaysActionable(t *testing.T) {
+	for _, output := range []string{
+		"错误：虚拟机「proj」的基础共享已脱挂，虚拟机仍在运行。请先保存工作。（代码 share.unmounted）",
+		"Error: the project share is not mounted in VM 'proj'. The VM is still running. Pass --repair to stop it and remount the share.",
+	} {
+		message := executionFailure("启动环境", errors.New("exit status 1"), output).Error()
+		if !strings.Contains(message, "基础共享已脱挂") || !strings.Contains(message, "不会自动重启") || !strings.Contains(message, "share.unmounted") || strings.Contains(message, "Pass --repair") {
+			t.Fatalf("%q", message)
+		}
+	}
+}
+
 func TestDirectoryProbeFailureOffersRetry(t *testing.T) {
 	output := "Error: could not verify directory access in VM 'proj': guest probe exited with status 255. Check the guest connection and retry."
 	message := executionFailure("启动环境", errors.New("exit status 1"), output).Error()

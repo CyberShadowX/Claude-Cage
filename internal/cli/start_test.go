@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -667,6 +668,63 @@ func TestStartLeavesRunningVMWhenShareIsLost(t *testing.T) {
 				t.Fatalf("refused repair still said it was repairing: %s", ask.out())
 			}
 		})
+	}
+}
+
+func TestEnvironmentStartRepairsLostShare(t *testing.T) {
+	se := newStartEnv(t)
+	se.base()
+	if code := se.run("run", "true"); code != 0 {
+		t.Fatalf("initial start: %d %s", code, se.out())
+	}
+	se.g.lost = true
+	se.g.ran = nil
+	args, err := StartArgs(nil)
+	if err != nil || !slices.Equal(args, []string{"--repair", "run", "true"}) {
+		t.Fatalf("vm-start args: %q %v", args, err)
+	}
+	name := vmname.Name(se.proj)
+	code := se.run(args...)
+	if code != 1 || !strings.Contains(se.out(), "did not mount") {
+		t.Fatalf("environment start did not try to remount: %d %s", code, se.out())
+	}
+	if strings.Count(se.fake.CallLog(), "\nstop "+name+"\n") != 1 || se.fake.VMs[name].Status != vm.Running {
+		t.Fatalf("expected one restart: %s\n%s", se.out(), se.fake.CallLog())
+	}
+}
+
+func TestCageRunNamesUnmountedShareWithoutRestarting(t *testing.T) {
+	se := newStartEnv(t)
+	se.base()
+	if code := se.run("run", "true"); code != 0 {
+		t.Fatalf("initial start: %d %s", code, se.out())
+	}
+	configPath := filepath.Join(se.home, "cage-config.json")
+	data, err := json.Marshal(cage.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(configPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CAGE_CONFIG", configPath)
+	se.g.lost = true
+	se.g.ran = nil
+	name := vmname.Name(se.proj)
+	code := se.run("run", "true")
+	if code == 0 || se.fake.VMs[name].Status != vm.Running || len(se.g.ran) != 0 {
+		t.Fatalf("cage run restarted or continued: %d %s\n%s", code, se.out(), se.fake.CallLog())
+	}
+	if strings.Contains("\n"+se.fake.CallLog(), "\nstop ") {
+		t.Fatalf("cage run stopped the VM: %s", se.fake.CallLog())
+	}
+	for _, part := range []string{"基础共享已脱挂", "仍在运行", "不会自动重启", "cage run --repair", "share.unmounted"} {
+		if !strings.Contains(se.out(), part) {
+			t.Fatalf("missing %q: %s", part, se.out())
+		}
+	}
+	if strings.Contains(se.out(), "Pass --repair") {
+		t.Fatalf("cage mode used the English hint: %s", se.out())
 	}
 }
 

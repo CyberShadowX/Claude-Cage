@@ -60,6 +60,8 @@ export const browserSSHFailureCodes = [
 
 export const backendMessageKeys = [
   ...browserSSHFailureCodes,
+  // A running VM whose base share unmounted. Restart is not implied.
+  "share.unmounted",
   "客机磁盘空间不足，无法保存浏览器主页。请在设置的“环境与恢复”中查看客机磁盘用量并清理 APT 安装包缓存，再重新检测。",
   "无法读取客机磁盘用量",
   "安装包缓存未能清理，请确认 APT 空闲后重新盘点",

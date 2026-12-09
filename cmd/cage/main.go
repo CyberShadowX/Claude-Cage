@@ -46,6 +46,10 @@ cage <name> [args...]   Use the named Cage account for this invocation.
                    Project invocations share the current folder automatically.
 cage start         Start Cage in the background and wait for its local environment
                    --reset re-clones the VM; files and logins on its disk are lost
+                   A project share that unmounted while the environment is
+                   still running is remounted by restarting that VM: start
+                   asked for a usable environment. cage run does not do this
+                   unless a terminal confirms or --repair is passed.
 cage status        Show the state of the background service and the environment
 cage account list  Show account numbers, stable IDs, names, Claude emails and status
 cage account use SELECTOR|auto    Select a default CLI account or use workbench scheduling
@@ -735,7 +739,16 @@ func run() int {
 		})
 	}
 	if args[0] == "update-tools" {
-		if result := cli.Main([]string{"run", "true"}, cli.Stdio()); result != 0 {
+		// Same boot as vm-start. The update writes through the project share;
+		// an unmounted share would land those writes on the VM's own disk.
+		// The user asked to change the environment, so remounting by restart
+		// is part of that update. A normal update, with the share still
+		// mounted, does not restart.
+		probe, err := cli.StartArgs(nil)
+		if err != nil {
+			return fail(err)
+		}
+		if result := cli.Main(probe, cli.Stdio()); result != 0 {
 			return result
 		}
 		if err := workbench.RunMaintenanceScript(context.Background(), path, cage.ToolsUpdateScriptFor(os.Getenv(cage.InstallTLS12Env) == "1"), os.Stdout, os.Stderr); err != nil {

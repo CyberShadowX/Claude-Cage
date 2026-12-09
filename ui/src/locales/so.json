@@ -1,4 +1,5 @@
 {
+"share.unmounted": "Galka la wadaago ee aasaasiga ah waa laga furay, mashiinka dalwaddu weli wuu socdaa. Kaydi shaqada, jooji deegaanka kadibna dib u bilow si loo dhejiyo; fadhiyada socda waa la jaraa. Markan si toos ah looma bilaabayo.",
   "browser.ssh.forward": "Ku xidhidda browser-ka way fashilantay: deegaanka waa lagu xidhay, laakiin qaybta browser-ku ma aqbalin gudbinta; waxa laga yaabaa inay weli bilaabanayso ama joogsatay. Sug ilaa deegaanku dhammeeyo bilaabashada, kadibna dib ugu xidh browser-ka; haddii ay sii socoto, dib u bilow deegaanka.",
   "browser.ssh.host_key": "Ku xidhidda browser-ka way fashilantay: xaqiijinta furaha martigeliyaha SSH ee deegaanka way fashilantay. Dib u hubi deegaanka gudaha Dejinta; haddii ay sii socoto, dhoofi xidhmada baadhista.",
   "browser.ssh.auth": "Ku xidhidda browser-ka way fashilantay: deegaanku wuu diiday aqoonsiga SSH. Dib u hubi deegaanka gudaha Dejinta ama dib u bilow; haddii ay sii socoto, dhoofi xidhmada baadhista.",

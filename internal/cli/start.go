@@ -752,7 +752,13 @@ func (s *start) repairLostShare(wasRunning bool) error {
 	if s.ui.CanAsk() && s.ui.AskYN("Stop the VM and remount the project share?", false) {
 		return nil
 	}
-	s.warnf("Error: the project share is not mounted in VM '%s'. The VM is still running. Pass --repair to stop it and remount the share, or stop the VM and start it again.", s.name)
+	if isCageMode() {
+		// Chinese so the workbench can show this sentence as-is and translate
+		// it. The code share.unmounted is the stable catalog key.
+		s.warnf("错误：虚拟机「%s」的基础共享已脱挂，虚拟机仍在运行。重新挂载需要停止并重启，会中断正在使用它的会话。请先保存工作，运行 cage run --repair <命令>，或停止环境后重新启动。本次不会自动重启。（代码 share.unmounted）", s.name)
+	} else {
+		s.warnf("Error: the project share is not mounted in VM '%s'. The VM is still running. Pass --repair to stop it and remount the share, or stop the VM and start it again.", s.name)
+	}
 	return errStop
 }
 

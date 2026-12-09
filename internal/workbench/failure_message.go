@@ -31,6 +31,9 @@ func executionFailure(action string, err error, output string) error {
 	if reason, next, ok := imageDownloadFailure(output); ok {
 		return usererror.New(action, reason, next, err)
 	}
+	if strings.Contains(output, "基础共享已脱挂") || (strings.Contains(output, "project share is not mounted") && strings.Contains(output, "still running")) {
+		return usererror.Coded("share.unmounted", action, "基础共享已脱挂，虚拟机仍在运行", "请先保存工作，停止环境后重新启动以重新挂载。正在进行的会话会被中断。本次不会自动重启。", err)
+	}
 	if strings.Contains(output, vm.DirectoryProbeFailure) {
 		return usererror.New(action, "多次检查后仍无法确认环境内的目录访问状态", "请稍后重试。若仍失败，请打开操作详情查看连接错误。", err)
 	}
