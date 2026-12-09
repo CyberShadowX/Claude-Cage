@@ -142,6 +142,15 @@ func Run(configPath string, args []string, output io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	// The signed installer verifies the installed backend next. A backend
+	// rebuilt by the fork's patcher steps aside for the signed original here.
+	if runtime.GOOS == "windows" {
+		if executable, err := os.Executable(); err == nil {
+			if _, err := restoreOfficialBackend(filepath.Dir(configPath), executable); err != nil {
+				return fail(fmt.Errorf("恢复官方后台程序失败，更新未开始：%w", err))
+			}
+		}
+	}
 	emit()
 	return 0
 }
