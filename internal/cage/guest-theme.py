@@ -118,7 +118,9 @@ def synced_cli_theme(current, variant: str):
 
     An unset theme stays unset. Workbench appearance is not the terminal
     `cage claude` runs in, so a missing theme is not filled with light or
-    dark. Only an existing light/dark family is retargeted. Custom values,
+    dark. The workbench terminal is included: with no theme stored, Claude
+    Code keeps its own default, which is dark, even on a light appearance.
+    Only an existing light/dark family is retargeted. Custom values,
     including "auto", stay as they are.
     """
     if not isinstance(current, str):

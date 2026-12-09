@@ -560,7 +560,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 			return 1, err
 		}
 	}
-	request := hostCLIRequest{Action: action, Account: selector, Name: name, Args: args, Directory: dir, TTY: tty}
+	request := hostCLIRequest{Action: action, Account: selector, Name: name, Args: args, Directory: dir, TTY: tty, ColorTerm: hostCLIClientColorTerm()}
 	if tty {
 		cols, rows, _ := term.GetSize(int(out.Fd()))
 		request.Cols, request.Rows = uint16(cols), uint16(rows)
@@ -582,6 +582,17 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		return cliExchange(ctx, c, request, stdin, out, errOut, out)
 	}
 	return code, err
+}
+
+// hostCLIClientColorTerm is COLORTERM in the terminal that launched
+// `cage claude`. The workbench that receives the request has a different
+// environment and must not be asked for this value.
+func hostCLIClientColorTerm() string {
+	value, ok := os.LookupEnv("COLORTERM")
+	if !ok || !terminalEnvValue(value) {
+		return ""
+	}
+	return value
 }
 
 func cliExchange(ctx context.Context, controller *controllerClient, in hostCLIRequest, stdin io.Reader, stdout, stderr io.Writer, console *os.File) (int, error) {

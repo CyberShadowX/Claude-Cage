@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -36,6 +35,10 @@ type hostCLIRequest struct {
 	Directory  string
 	TTY        bool
 	Cols, Rows uint16
+	// ColorTerm is COLORTERM from the terminal that ran `cage claude`.
+	// The workbench process does not have that environment. Empty when the
+	// client terminal did not set it. Omitted from JSON when empty.
+	ColorTerm string `json:",omitempty"`
 }
 
 type hostCLIEvent struct {
@@ -248,27 +251,16 @@ type hostCLIProcess struct {
 	use     *hostCLIUse
 }
 
-// hostTerminalColorVars are the host terminal's color and identity variables.
-// The SSH client environment is sanitized to TERM=xterm-256color, so these
-// never reach the guest through SendEnv. The workbench terminal sets
-// COLORTERM on the remote command; cage claude does the same with the host's
-// values, plus TERM_PROGRAM when the host set it. Guest sshd AcceptEnv is
-// not required.
-var hostTerminalColorVars = []string{"COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"}
-
-func hostTerminalColorEnv() string {
-	var parts []string
-	for _, name := range hostTerminalColorVars {
-		value, ok := os.LookupEnv(name)
-		if !ok || !terminalEnvValue(value) {
-			continue
-		}
-		parts = append(parts, name+"="+shellescape.Quote(value))
-	}
-	if len(parts) == 0 {
+// hostTerminalColorEnv sets COLORTERM on the guest command. The SSH client
+// environment is sanitized to TERM=xterm-256color, so SendEnv cannot carry
+// it. Only the value from the cage claude client is used; the workbench
+// process environment is not. TERM_PROGRAM is not forwarded: truecolor
+// depends on COLORTERM, and the terminal name is not needed for that.
+func hostTerminalColorEnv(colorTerm string) string {
+	if !terminalEnvValue(colorTerm) {
 		return ""
 	}
-	return "env " + strings.Join(parts, " ") + " "
+	return "env COLORTERM=" + shellescape.Quote(colorTerm) + " "
 }
 
 func terminalEnvValue(value string) bool {
@@ -286,7 +278,7 @@ func terminalEnvValue(value string) bool {
 	return true
 }
 
-func hostCLIRemoteScript(cwd string, argv []string, tty bool) string {
+func hostCLIRemoteScript(cwd string, argv []string, tty bool, colorTerm string) string {
 	script := "exec " + shellescape.QuoteCommand(argv)
 	if cwd == "" {
 		script = `cd "$HOME" && ` + script
@@ -297,7 +289,7 @@ func hostCLIRemoteScript(cwd string, argv []string, tty bool) string {
 	// must never corrupt a JSON document or a stream of JSON events.
 	// COLORTERM rides in front of this bash the way the workbench terminal
 	// sets it: on the guest command, not in the SSH process environment.
-	script = "exec 3>&1 1>&2; exec " + hostTerminalColorEnv() + "/bin/bash -lc " + shellescape.Quote("exec 1>&3 3>&-; "+script)
+	script = "exec 3>&1 1>&2; exec " + hostTerminalColorEnv(colorTerm) + "/bin/bash -lc " + shellescape.Quote("exec 1>&3 3>&-; "+script)
 	if !tty {
 		// The SSH connection owns the command, even after Claude has received
 		// its stdin EOF. Losing the client or locking Cage ends the guest task.
@@ -439,7 +431,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 	if err != nil {
 		return nil, err
 	}
-	script := hostCLIRemoteScript(cwd, append(prefix, args...), in.TTY)
+	script := hostCLIRemoteScript(cwd, append(prefix, args...), in.TTY, in.ColorTerm)
 	if account.ID != "" {
 		script, err = s.routeAccountCommand(ctx, account.ID, script)
 		if err != nil {
