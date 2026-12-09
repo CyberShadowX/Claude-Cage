@@ -92,6 +92,23 @@ func restoreOfficialBackend(profile, executable string) (bool, error) {
 	return true, nil
 }
 
+// PatchedBackendActive reports whether executable is the rebuilt backend that
+// the patcher recorded for this profile. The terminal update cannot use it:
+// the signed installer pins the calling CLI process to resources\cage.exe,
+// and the restore above renames the running rebuild away from that path.
+func PatchedBackendActive(profile, executable string) bool {
+	data, err := os.ReadFile(filepath.Join(profile, PatchedBackendFile))
+	if err != nil {
+		return false
+	}
+	var record patchedBackend
+	if json.Unmarshal(data, &record) != nil || record.Version != 1 || !strings.EqualFold(filepath.Clean(record.Backend), filepath.Clean(executable)) {
+		return false
+	}
+	current, err := fileSHA256(executable)
+	return err == nil && strings.EqualFold(current, record.PatchedSHA256)
+}
+
 func fileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
