@@ -348,6 +348,17 @@ function Clear-Leftovers {
 }
 
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+# Task Scheduler starts without the shell's proxy variables. git, npm and Go
+# read these, so follow the Windows proxy setting when none is set.
+if (-not $env:HTTPS_PROXY -and -not $env:https_proxy) {
+    $internet = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+    if ($internet -and $internet.ProxyEnable -eq 1 -and $internet.ProxyServer) {
+        $server = $internet.ProxyServer
+        if ($server -match '(?:^|;)https=([^;]+)') { $server = $Matches[1] } elseif ($server -match '(?:^|;)http=([^;]+)') { $server = $Matches[1] }
+        if ($server -notmatch '://') { $server = "http://$server" }
+        $env:HTTPS_PROXY = $server; $env:HTTP_PROXY = $server; $env:NO_PROXY = 'localhost,127.0.0.1'
+    }
+}
 $mutex = [Threading.Mutex]::new($false, 'Global\CageForkPatcher')
 if (-not $mutex.WaitOne(0)) { Write-Host 'another patcher run is in progress'; exit 0 }
 try {
