@@ -467,9 +467,23 @@ func ShrinkColdDiskImage(ctx context.Context, instanceDir string, targetDiskGiB 
 
 	switch info.Format {
 	case "raw":
-		// Clone the untouched image first. VerifyAndRelocateGPT rewrites the
-		// primary and backup GPT in place; if the backup failed afterwards,
-		// rollback would restore a table already pinned to the smaller size.
+		// Validate before touching the disk or making a full copy: a rejected
+		// shrink writes nothing, so it must not pay for a clone or claim a
+		// rollback that never happened.
+		readOnly, err := os.Open(info.Path)
+		if err != nil {
+			return err
+		}
+		layout, validateErr := validateGPTShrink(readOnly, targetBytes)
+		closeErr := readOnly.Close()
+		if validateErr != nil {
+			return fmt.Errorf("校验磁盘分区表失败，原磁盘未作改动：%w", validateErr)
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		// Clone the untouched image before relocating GPT in place, so a
+		// partial write can be rolled back.
 		if err := cloneDiskBackup(ctx, info.Path, diskBackup); err != nil {
 			return fmt.Errorf("创建磁盘安全备份失败：%w", err)
 		}
@@ -478,15 +492,15 @@ func ShrinkColdDiskImage(ctx context.Context, instanceDir string, targetDiskGiB 
 			_ = os.Remove(diskBackup)
 			return err
 		}
-		gptErr := VerifyAndRelocateGPT(f, targetBytes)
-		closeErr := f.Close()
+		gptErr := relocateGPT(f, layout)
+		closeErr = f.Close()
 		if gptErr != nil || closeErr != nil {
 			// GPT writes can fail halfway through. Restore from the clone
 			// instead of deleting it, so a partially rewritten table is not
 			// left without a recovery copy.
 			rollbackErr := RollbackDiskShrink(instanceDir)
 			if gptErr != nil {
-				return fmt.Errorf("校验磁盘分区表失败，原磁盘已从备份恢复：%w（回滚：%v）", gptErr, rollbackErr)
+				return fmt.Errorf("改写磁盘分区表失败，原磁盘已从备份恢复：%w（回滚：%v）", gptErr, rollbackErr)
 			}
 			return errors.Join(closeErr, rollbackErr)
 		}

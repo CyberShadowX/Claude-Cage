@@ -64,6 +64,73 @@ func TestProjectFileOpenNeverExecutesRegularFile(t *testing.T) {
 	}
 }
 
+func TestGuestOpenProjectBranchForcesReveal(t *testing.T) {
+	s := testServer(t)
+	project := t.TempDir()
+	script := filepath.Join(project, "run.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(project, "notes")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// A guest asking to open a regular file in a shared project is downgraded.
+	target, action, err := s.resolveGuestOpenAction(guestPath(script), "open", "", false, []string{project})
+	if err != nil || target != script || action != "reveal" {
+		t.Fatalf("project script: target=%q action=%q err=%v", target, action, err)
+	}
+	// A real directory can still be opened.
+	target, action, err = s.resolveGuestOpenAction(guestPath(folder), "open", "", false, []string{project})
+	if err != nil || target != folder || action != "open" {
+		t.Fatalf("project folder: target=%q action=%q err=%v", target, action, err)
+	}
+}
+
+func TestHostOpenActionRejectsSwapAndMacBundle(t *testing.T) {
+	project := t.TempDir()
+	folder := filepath.Join(project, "safe")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(project, "evil.command")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// The controller classified the path as a directory, then the guest
+	// replaced it with a symlink to an executable before the host opened it.
+	swap := filepath.Join(project, "swap")
+	if err := os.Symlink(script, swap); err != nil {
+		t.Skip("symlink unavailable: " + err.Error())
+	}
+	if _, err := hostOpenAction(swap, "open", "windows"); err == nil {
+		t.Fatal("symlink substituted for a directory was accepted")
+	}
+	if _, err := hostOpenAction(script, "open", "windows"); err == nil {
+		t.Fatal("regular file substituted for a directory was accepted")
+	}
+	if action, err := hostOpenAction(folder, "open", "windows"); err != nil || action != "open" {
+		t.Fatalf("real directory must open on Windows: action=%q err=%v", action, err)
+	}
+
+	// macOS bundles are directories that /usr/bin/open would execute.
+	bundle := filepath.Join(project, "Evil.app")
+	if err := os.Mkdir(bundle, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if action, err := hostOpenAction(bundle, "open", "darwin"); err != nil || action != "reveal" {
+		t.Fatalf("macOS bundle must be revealed: action=%q err=%v", action, err)
+	}
+	if action, err := hostOpenAction(folder, "open", "darwin"); err != nil || action != "open" {
+		t.Fatalf("plain macOS folder should open: action=%q err=%v", action, err)
+	}
+	if action, err := hostOpenAction(script, "reveal", "darwin"); err != nil || action != "reveal" {
+		t.Fatalf("reveal must remain available: action=%q err=%v", action, err)
+	}
+}
+
 func TestDesktopFileOpenCommandsPreservePaths(t *testing.T) {
 	path := "/tmp/项目/Word #+%; $(touch unsafe).docx"
 	for _, tc := range []struct {
