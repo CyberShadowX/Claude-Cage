@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -92,17 +93,18 @@ func TestStopDarwinServiceWaitsOnlyForItsOwnProcess(t *testing.T) {
 		t.Fatal("a foreign listener was treated as our core still exiting")
 	}
 
-	alive := true
+	var alive atomic.Bool
+	alive.Store(true)
 	done := make(chan error, 1)
 	go func() {
-		done <- stopDarwinService(profile, func() error { return nil }, func() bool { return alive })
+		done <- stopDarwinService(profile, func() error { return nil }, alive.Load)
 	}()
 	select {
 	case err := <-done:
 		t.Fatalf("returned while our process still held the port: %v", err)
 	case <-time.After(120 * time.Millisecond):
 	}
-	alive = false
+	alive.Store(false)
 	select {
 	case err := <-done:
 		if err != nil {
