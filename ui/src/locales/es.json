@@ -3712,6 +3712,8 @@
   "这台设备在 Tailscale 中的名称已从 {0} 改为 {1}。如果你在 Tailscale 管理后台手动改过名称，以管理后台为准。": "El nombre de este dispositivo en Tailscale cambió de {0} a {1}. Si lo cambiaste manualmente en la consola de administración de Tailscale, prevalece el nombre de la consola.",
   "新名称": "nuevo nombre",
   "知道了": "Entendido",
+  "收起 {0} 的工具栏": "Contraer la barra de herramientas de {0}",
+  "展开 {0} 的工具栏": "Expandir la barra de herramientas de {0}",
   "出口网卡": "Tarjeta de red de salida",
   "自动": "Automático",
   "代理核心经此网卡连接节点。默认自动按主机路由选择。手动指定的网卡不存在、未启用或没有 IPv4 时，外网保持关闭，不会改用其他网卡。": "El núcleo del proxy conecta los nodos a través de esta tarjeta. De forma predeterminada, Cage la elige según la ruta del equipo. Si la tarjeta indicada no existe, está desactivada o no tiene IPv4, el acceso externo permanece cerrado y Cage no usa otra tarjeta.",

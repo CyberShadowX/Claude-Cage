@@ -3712,6 +3712,8 @@
   "这台设备在 Tailscale 中的名称已从 {0} 改为 {1}。如果你在 Tailscale 管理后台手动改过名称，以管理后台为准。": "Magaca qalabkan ee Tailscale waxaa laga beddelay {0} loona beddelay {1}. Haddii aad gacanta kaga beddeshay xaruunta maamulka Tailscale, magaca halkaas ku yaalla ayaa shaqaynaya.",
   "新名称": "magac cusub",
   "知道了": "Waan fahmay",
+  "收起 {0} 的工具栏": "Laab bar-ka qalabka ee {0}",
+  "展开 {0} 的工具栏": "Balaadhi bar-ka qalabka ee {0}",
   "出口网卡": "Kaarka shabakadda ee bixitaanka",
   "自动": "Otomaatig",
   "代理核心经此网卡连接节点。默认自动按主机路由选择。手动指定的网卡不存在、未启用或没有 IPv4 时，外网保持关闭，不会改用其他网卡。": "Xudunta wakiilka waxay ku xirtaa noodhadhka kaarkan. Doorashada caadiga ah waxay raacdaa dariiqa kombuyuutarka. Haddii kaarka la doortay uusan jirin, dansan yahay ama aan lahayn IPv4, gelitaanka dibadda ayaa xiran oo Cage uma beddelo kaar kale.",
