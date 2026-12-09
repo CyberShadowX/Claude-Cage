@@ -1,0 +1,263 @@
+﻿<#
+Keeps this fork and the local Cage installation on the latest upstream release
+with the fork's fixes. Runs from Task Scheduler (see install.ps1); safe to run
+by hand at any time. Windows PowerShell 5.1.
+
+1. Sync: merge upstream main into the fork's main and push it. The fork's own
+   commits keep their SHAs, so .cage-fork/patches.txt stays valid.
+2. Build: for the installed Cage version vX, apply patches.txt on top of the
+   upstream tag vX, build resources\cage.exe and push the result as vX-patched.
+3. Swap: if the installed backend is the signed original, keep a copy of it and
+   put the patched build in its place. The patched backend restores that copy
+   by itself when an in-app update has been downloaded (patched-backend.json),
+   so the signed installer still accepts the installation. After the update,
+   the next run builds and installs the patched backend for the new version.
+
+Conflicts never install anything: the signed original stays and a Windows
+notification explains what needs attention. Log: see $LogFile.
+#>
+param(
+    [switch]$NoSync,      # skip the GitHub fork sync
+    [switch]$NoRestart    # never restart Cage after a swap
+)
+
+$ErrorActionPreference = 'Stop'
+$ForkUrl      = 'https://github.com/CyberShadowX/Claude-Cage.git'
+$UpstreamUrl  = 'https://github.com/Lee-xeo/Claude-Cage.git'
+$Root         = 'F:\AI\Tools\cage-patcher'
+$Repo         = Join-Path $Root 'repo'
+$Work         = Join-Path $Root 'work'
+$Builds       = Join-Path $Root 'builds'
+$Install      = 'D:\Install_Free\Cage'
+$CageProfile  = Join-Path $env:USERPROFILE '.claude-cage'
+$LogFile      = 'F:\AI\AIProjects\Claude Code\logs\cage-patcher.log'
+$Backend      = Join-Path $Install 'resources\cage.exe'
+$Trash        = Join-Path (Split-Path $Install -Parent) '.cage-patcher-trash'
+$RecordFile   = Join-Path $CageProfile 'patched-backend.json'
+$OfficialSigner = 'LI SHI HAO'
+
+function Write-Log([string]$Message) {
+    $line = '{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $Message
+    New-Item -ItemType Directory -Path (Split-Path $LogFile) -Force | Out-Null
+    if ((Test-Path $LogFile) -and (Get-Item $LogFile).Length -gt 2MB) { Move-Item $LogFile "$LogFile.1" -Force }
+    Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
+    Write-Host $line
+}
+
+function Show-Notice([string]$Title, [string]$Text) {
+    Write-Log "NOTICE $Title - $Text"
+    try {
+        [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+        $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+        $nodes = $xml.GetElementsByTagName('text')
+        [void]$nodes.Item(0).AppendChild($xml.CreateTextNode($Title))
+        [void]$nodes.Item(1).AppendChild($xml.CreateTextNode($Text))
+        $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+    } catch { Write-Log "toast failed: $($_.Exception.Message)" }
+}
+
+# Native commands write progress to stderr; only the exit code means failure.
+function Invoke-Native([string]$File, [string[]]$Arguments, [switch]$AllowFailure) {
+    $saved = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $output = & $File @Arguments 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $saved }
+    $code = $LASTEXITCODE
+    if ($code -ne 0 -and -not $AllowFailure) {
+        throw ("{0} {1} failed ({2}): {3}" -f $File, ($Arguments -join ' '), $code, (($output | Select-Object -Last 15) -join "`n"))
+    }
+    return [pscustomobject]@{ Code = $code; Output = $output }
+}
+function Git([string[]]$Arguments, [switch]$AllowFailure) { Invoke-Native 'git' (@('-C', $Repo) + $Arguments) -AllowFailure:$AllowFailure }
+function GitWork([string[]]$Arguments, [switch]$AllowFailure) { Invoke-Native 'git' (@('-C', $Work) + $Arguments) -AllowFailure:$AllowFailure }
+
+function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+
+function Test-OfficialSignature([string]$Path) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    return $signature.Status -eq 'Valid' -and $signature.SignerCertificate.Subject -like "*$OfficialSigner*"
+}
+
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+    [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))
+}
+
+function Initialize-Repository {
+    if (-not (Test-Path (Join-Path $Repo '.git'))) {
+        Write-Log "cloning $ForkUrl"
+        New-Item -ItemType Directory -Path $Root -Force | Out-Null
+        Invoke-Native 'git' @('clone', '--filter=blob:none', $ForkUrl, $Repo) | Out-Null
+    }
+    if ((Git @('remote') ).Output -notcontains 'upstream') { Git @('remote', 'add', 'upstream', $UpstreamUrl) | Out-Null }
+    Git @('fetch', '--prune', 'origin') | Out-Null
+    Git @('fetch', '--prune', '--tags', '--force', 'upstream', '+refs/heads/main:refs/remotes/upstream/main') | Out-Null
+    Git @('checkout', '-q', '-B', 'main', 'origin/main') | Out-Null
+    Git @('reset', '-q', '--hard', 'origin/main') | Out-Null
+}
+
+function Sync-Fork {
+    if ((Git @('merge-base', '--is-ancestor', 'upstream/main', 'HEAD') -AllowFailure).Code -eq 0) {
+        Write-Log 'fork main already contains upstream main'
+        return
+    }
+    $merge = Git @('merge', '--no-edit', '-m', 'Merge upstream main into fork', 'upstream/main') -AllowFailure
+    if ($merge.Code -ne 0) {
+        Git @('merge', '--abort') -AllowFailure | Out-Null
+        Show-Notice 'Cage fork 同步冲突' '上游 main 与 fork 的修复冲突，fork 未更新；请处理冲突后再同步。'
+        return
+    }
+    Git @('push', 'origin', 'main') | Out-Null
+    Write-Log ('fork main synced to ' + (Git @('rev-parse', '--short', 'HEAD')).Output)
+}
+
+function Get-Patches {
+    $text = (Git @('show', 'HEAD:.cage-fork/patches.txt')).Output
+    return @($text | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ } | ForEach-Object { ($_ -split '\s+')[0] })
+}
+
+function Build-Patched([string]$Version) {
+    $tag = "v$Version"
+    $tagCommit = ((Git @('rev-parse', "refs/tags/$tag^{commit}") -AllowFailure).Output | Select-Object -First 1)
+    if (-not $tagCommit -or $tagCommit -notmatch '^[0-9a-f]{40}$') { throw "上游没有版本标签 $tag" }
+    $patches = Get-Patches
+    $keySource = ($tagCommit + ' ' + ($patches -join ' '))
+    $key = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($keySource))).Replace('-', '').Substring(0, 12).ToLowerInvariant()
+    $out = Join-Path $Builds "$Version-$key"
+    if (Test-Path (Join-Path $out 'cage.exe')) { return $out }
+
+    Write-Log "building patched backend for $tag ($key)"
+    if (Test-Path $Work) { Git @('worktree', 'remove', '--force', $Work) -AllowFailure | Out-Null; Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue }
+    Git @('worktree', 'prune') | Out-Null
+    Git @('worktree', 'add', '--detach', $Work, $tagCommit) | Out-Null
+    try {
+        $applied = @()
+        foreach ($patch in $patches) {
+            if ((GitWork @('merge-base', '--is-ancestor', $patch, 'HEAD') -AllowFailure).Code -eq 0) { Write-Log "  $($patch.Substring(0,8)) already in $tag"; continue }
+            $pick = GitWork @('cherry-pick', '-x', '--allow-empty', $patch) -AllowFailure
+            if ($pick.Code -ne 0) {
+                $status = (GitWork @('status', '--porcelain')).Output
+                if (-not $status) { GitWork @('cherry-pick', '--skip') | Out-Null; Write-Log "  $($patch.Substring(0,8)) already made upstream"; continue }
+                GitWork @('cherry-pick', '--abort') -AllowFailure | Out-Null
+                Show-Notice "Cage 修复无法套用到 $tag" "补丁 $($patch.Substring(0,8)) 与新版本冲突，已保留官方原版后台；需要人工调整补丁。"
+                throw "patch $patch conflicts with $tag"
+            }
+            if (-not (GitWork @('diff', '--quiet', 'HEAD~1', 'HEAD') -AllowFailure).Code) { GitWork @('reset', '-q', '--hard', 'HEAD~1') | Out-Null; Write-Log "  $($patch.Substring(0,8)) already made upstream"; continue }
+            $applied += $patch
+            Write-Log "  applied $($patch.Substring(0,8))"
+        }
+        $bash = (Get-Command bash -ErrorAction Stop).Source
+        $script = (Join-Path $Repo '.cage-fork\patcher\build-cage-backend.sh') -replace '\\', '/'
+        $staging = "$out.partial"
+        if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+        $build = Invoke-Native $bash @($script, ($Work -replace '\\', '/'), ($staging -replace '\\', '/')) -AllowFailure
+        Add-Content -LiteralPath $LogFile -Value ($build.Output | Select-Object -Last 30) -Encoding UTF8
+        if ($build.Code -ne 0 -or -not (Test-Path (Join-Path $staging 'cage.exe'))) {
+            Show-Notice "Cage 修复版编译失败（$tag）" '已保留官方原版后台，详情见 cage-patcher.log。'
+            throw "build failed for $tag"
+        }
+        $patchedCommit = ((GitWork @('rev-parse', 'HEAD')).Output | Select-Object -First 1)
+        GitWork @('push', '--force', 'origin', "HEAD:refs/heads/$tag-patched") -AllowFailure | ForEach-Object { if ($_.Code) { Write-Log "  push $tag-patched failed: $($_.Output -join ' ')" } }
+        $info = [ordered]@{ version = $Version; tag = $tag; tag_commit = $tagCommit; patched_commit = $patchedCommit; applied = $applied; sha256 = (Get-Sha256 (Join-Path $staging 'cage.exe')); built = (Get-Date).ToString('o') }
+        Write-Utf8NoBom (Join-Path $staging 'build.json') ($info | ConvertTo-Json)
+        Move-Item $staging $out
+        Write-Log "built $out"
+        return $out
+    } finally {
+        Git @('worktree', 'remove', '--force', $Work) -AllowFailure | Out-Null
+        Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
+        Git @('worktree', 'prune') -AllowFailure | Out-Null
+    }
+}
+
+function Get-ServeProcesses {
+    @(Get-CimInstance Win32_Process -Filter "Name='cage.exe'" | Where-Object { $_.CommandLine -match '\sserve(\s|$)' })
+}
+
+function Install-Patched([string]$Out, [string]$Version) {
+    $patched = Join-Path $Out 'cage.exe'
+    $patchedSha = Get-Sha256 $patched
+    $officialCopy = Join-Path $Out 'cage.official.exe'
+    $current = Get-Sha256 $Backend
+    if ($current -eq $patchedSha) {
+        if (Test-Path $officialCopy) { Write-Record $patchedSha $officialCopy }
+        Write-Log "installed backend is already the patched $Version build"
+        return $false
+    }
+    if (Test-OfficialSignature $Backend) {
+        $pending = Join-Path $CageProfile 'updates\download-resume\Cage-setup.exe'
+        if ((Test-Path $pending) -and (Get-Item $pending).LastWriteTime -gt (Get-Date).AddHours(-6)) {
+            Write-Log 'an update was downloaded recently and is waiting to install; keeping the signed original for now'
+            return $false
+        }
+        if (-not (Test-Path $officialCopy) -or (Get-Sha256 $officialCopy) -ne $current) { Copy-Item -LiteralPath $Backend -Destination $officialCopy -Force }
+    } elseif (-not (Test-Path $officialCopy) -or -not (Test-OfficialSignature $officialCopy)) {
+        Show-Notice 'Cage 后台不是官方原版' '无法确认当前 resources\cage.exe 的来源，未替换。请重新安装 Cage 官方版本后再运行。'
+        return $false
+    }
+    New-Item -ItemType Directory -Path $Trash -Force | Out-Null
+    $aside = Join-Path $Trash ('cage-{0}.exe' -f (Get-Date).Ticks)
+    # A running image can be renamed on the same volume; processes keep running.
+    Move-Item -LiteralPath $Backend -Destination $aside
+    try {
+        Copy-Item -LiteralPath $patched -Destination "$Backend.patched-tmp" -Force
+        Move-Item -LiteralPath "$Backend.patched-tmp" -Destination $Backend
+        if ((Get-Sha256 $Backend) -ne $patchedSha) { throw 'installed copy does not match the build' }
+    } catch {
+        Remove-Item -LiteralPath $Backend -Force -ErrorAction SilentlyContinue
+        Move-Item -LiteralPath $aside -Destination $Backend
+        throw
+    }
+    Write-Record $patchedSha $officialCopy
+    Write-Log "installed patched backend $Version ($($patchedSha.Substring(0,12)))"
+    return $true
+}
+
+function Write-Record([string]$PatchedSha, [string]$OfficialCopy) {
+    $record = [ordered]@{
+        version = 1; backend = $Backend; patched_sha256 = $PatchedSha
+        official = $OfficialCopy; official_sha256 = (Get-Sha256 $OfficialCopy); trash = $Trash
+    }
+    Write-Utf8NoBom $RecordFile ($record | ConvertTo-Json)
+}
+
+function Restart-IfJustStarted {
+    $serve = Get-ServeProcesses
+    if (-not $serve) { Write-Log 'Cage is not running; the patched backend starts with it next time'; return }
+    $started = ($serve | ForEach-Object { $_.CreationDate } | Sort-Object | Select-Object -First 1)
+    if (-not $NoRestart -and $started -gt (Get-Date).AddMinutes(-20)) {
+        Write-Log 'Cage started within 20 minutes (likely after an update); restarting it on the patched backend'
+        Invoke-Native $Backend @('stop') -AllowFailure | Out-Null
+        Invoke-Native $Backend @('start') -AllowFailure | Out-Null
+        Show-Notice 'Cage 已换上修复版' 'IPv6 / REALITY / 换新机修复已在新版本上生效。'
+    } else {
+        Show-Notice 'Cage 修复版已就绪' '重启 Cage 后生效（cage restart，或退出后重新打开）。'
+    }
+}
+
+function Clear-Leftovers {
+    if (Test-Path $Trash) { Get-ChildItem $Trash -File | ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue } }
+    if (Test-Path $Builds) {
+        Get-ChildItem $Builds -Directory | Where-Object { $_.Name -like '*.partial' -and $_.LastWriteTime -lt (Get-Date).AddHours(-3) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        Get-ChildItem $Builds -Directory | Where-Object { $_.Name -notlike '*.partial' } | Sort-Object LastWriteTime -Descending | Select-Object -Skip 3 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$mutex = [Threading.Mutex]::new($false, 'Global\CageForkPatcher')
+if (-not $mutex.WaitOne(0)) { Write-Host 'another patcher run is in progress'; exit 0 }
+try {
+    Write-Log '--- run'
+    Initialize-Repository
+    if (-not $NoSync) {
+        try { Sync-Fork } catch { Show-Notice 'Cage fork 同步失败' $_.Exception.Message }
+    }
+    $version = (Get-Content -LiteralPath (Join-Path $Install 'version.txt') -Raw).Trim()
+    $out = Build-Patched $version
+    if (Install-Patched $out $version) { Restart-IfJustStarted }
+    Clear-Leftovers
+    Write-Log '--- done'
+    exit 0
+} catch {
+    Write-Log "ERROR $($_.Exception.Message)"
+    exit 1
+} finally {
+    $mutex.ReleaseMutex(); $mutex.Dispose()
+}

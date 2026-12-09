@@ -1,0 +1,10 @@
+# Commits applied on top of every upstream release tag to build this fork's
+# patched backend (resources\cage.exe). One full commit SHA per line, in order;
+# text after the SHA is a description. A commit already contained in the tag
+# is skipped, and one whose change upstream already made is dropped as empty.
+#
+# Upstream backport: device reset on moved storage (CageData), merged after v0.2.5 (#1390)
+0942ac5c53b0c2618890077b75171947735eabc5 workbench: device reset and hostname on moved storage
+41ac8463b0560dfcda903ac8c008eb37f27ab23f proxy: enable core IPv6 for hostname routes (IPv6-only relay VPS)
+f089e17bef5b08292b2bcabf800c3ce8be9b19f4 proxy: REALITY offers the X25519MLKEM768 key share by default
+a088d113075d8a79b5a46bbff7fdb68d68650152 update: patched backend steps aside for the signed original before installing
