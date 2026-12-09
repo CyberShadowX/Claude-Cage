@@ -1,5 +1,7 @@
-/* Host GTK input context. Guest text is never read. Surrounding-text queries
- * are answered empty immediately so IBus does not block a printable key. */
+/* Host GTK input context. Guest text is never read. An empty surrounding-text
+ * answer returns immediately so a key is not blocked. Returning TRUE tells
+ * IBus this client supports that feature; engines that delete surrounding
+ * text (ibus-hangul, typing-booster) were not checked on a real session. */
 typedef struct {
     GtkIMContext *context;
     WebKitWebView *web;

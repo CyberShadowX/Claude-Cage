@@ -37,9 +37,19 @@ if __name__ == '__main__' and sys.argv[1:] == ['--request']:
         print('{"available":false}')
     sys.exit(0)
 
+# GLib source priorities. A commit is queued above the caret probe: the old
+# schedule used idle_add (200) against timeout_add's default priority (0), so
+# the probe timer ran first and could hold the commit until the 2s deadline.
+REQUEST_PRIORITY = -100  # GLib.PRIORITY_HIGH
+PROBE_WAIT_PRIORITY = 300  # GLib.PRIORITY_LOW
+
+
 def needs_focus_probe(mode, reachable, purpose=0, phone=False):
     # Caret probes share the IBus main loop. Commit and update must not wait
     # on one: the handler's 2s deadline is only the failure bound.
+    # begin skips the probe only after this engine has already answered one.
+    # focus-out clears that answer. A cursor move in the same focused context
+    # does not, so a field change without a focus signal keeps the last answer.
     if mode in ('commit', 'update', 'cancel'):
         return False
     if phone and mode in ('phone-status', 'phone-text', 'phone-char'):
@@ -49,6 +59,12 @@ def needs_focus_probe(mode, reachable, purpose=0, phone=False):
     if mode == 'begin' and reachable:
         return False
     return mode in ('status', 'begin')
+
+
+def next_main_source(sources):
+    """Pick the ready GLib source. Smaller priority numbers run first."""
+    ready = [source for source in sources if source.get('ready')]
+    return min(ready, key=lambda source: (source['priority'], source['seq']))
 
 
 if __name__ == '__main__' and sys.argv[1:] == ['--relay']:
@@ -146,6 +162,8 @@ class Engine(IBus.Engine):
             self.clear()
             self.context = secrets.token_hex(16)
             self.rect = None
+            # A new context has not answered the focus probe yet.
+            self.reachable = False
         self.context_path = str(path)
         self.do_focus_in()
 
@@ -351,12 +369,12 @@ class Handler(socketserver.StreamRequestHandler):
                         return False
                     # Low priority so a commit queued at high priority runs
                     # while this probe is still waiting for F24.
-                    GLib.timeout_add_full(GLib.PRIORITY_LOW, 15, finish)
+                    GLib.timeout_add_full(PROBE_WAIT_PRIORITY, 15, finish)
                 else:
                     dispatch()
                 return False
 
-            GLib.timeout_add_full(GLib.PRIORITY_HIGH, 0, probe)
+            GLib.timeout_add_full(REQUEST_PRIORITY, 0, probe)
             if not done.wait(2):
                 result = {'error': 'Input bridge timed out'}
             self.wfile.write((json.dumps(result, separators=(',', ':')) + '\n').encode())

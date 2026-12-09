@@ -428,7 +428,9 @@ export function installRemoteInput(
     }
   });
   const commitLinuxAscii = (text) => {
-    if (window.cageLinuxBridgeInit !== "origin-valid" || !text) return false;
+    // install_bridge sets this to "ready" only after the native bridge exists.
+    // "origin-valid" is the value before that assignment, when no bridge is up.
+    if (window.cageLinuxBridgeInit !== "ready" || disposed || !isActive() || !text) return false;
     const chars = [...text];
     if (chars.some((ch) => {
       const code = ch.codePointAt(0);

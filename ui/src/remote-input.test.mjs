@@ -789,10 +789,16 @@ test("Linux IBus ASCII commits use keysyms and Chinese commits stay text", async
   }));
   try {
     f.win.cageNativeIMEAvailable = true;
-    f.win.cageLinuxBridgeInit = "origin-valid";
+    f.win.cageLinuxBridgeInit = "ready";
     f.rfb.focus();
     await clock.advance(0);
     const { owner } = calls[0];
+    f.win.cageLinuxBridgeInit = "origin-valid";
+    emit(owner, { kind: "input", text: "z" });
+    assert.deepEqual(f.keys, [], "origin-valid is before the bridge exists");
+    assert.deepEqual(f.texts, ["z"]);
+    f.texts.length = 0;
+    f.win.cageLinuxBridgeInit = "ready";
     emit(owner, { kind: "input", text: "a1 ?" });
     assert.deepEqual(f.keys, [
       [97, "Commit97", true], [97, "Commit97", false],
