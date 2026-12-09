@@ -67,8 +67,8 @@ function Invoke-Native([string]$File, [string[]]$Arguments, [switch]$AllowFailur
     }
     return [pscustomobject]@{ Code = $code; Output = $output }
 }
-function Git([string[]]$Arguments, [switch]$AllowFailure) { Invoke-Native 'git' (@('-C', $Repo) + $Arguments) -AllowFailure:$AllowFailure }
-function GitWork([string[]]$Arguments, [switch]$AllowFailure) { Invoke-Native 'git' (@('-C', $Work) + $Arguments) -AllowFailure:$AllowFailure }
+function Invoke-RepoGit([string[]]$Arguments, [switch]$AllowFailure) { Invoke-Native 'git.exe' (@('-C', $Repo) + $Arguments) -AllowFailure:$AllowFailure }
+function Invoke-WorkGit([string[]]$Arguments, [switch]$AllowFailure) { Invoke-Native 'git.exe' (@('-C', $Work) + $Arguments) -AllowFailure:$AllowFailure }
 
 function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
@@ -85,38 +85,38 @@ function Initialize-Repository {
     if (-not (Test-Path (Join-Path $Repo '.git'))) {
         Write-Log "cloning $ForkUrl"
         New-Item -ItemType Directory -Path $Root -Force | Out-Null
-        Invoke-Native 'git' @('clone', '--filter=blob:none', $ForkUrl, $Repo) | Out-Null
+        Invoke-Native 'git.exe' @('clone', '--filter=blob:none', $ForkUrl, $Repo) | Out-Null
     }
-    if ((Git @('remote') ).Output -notcontains 'upstream') { Git @('remote', 'add', 'upstream', $UpstreamUrl) | Out-Null }
-    Git @('fetch', '--prune', 'origin') | Out-Null
-    Git @('fetch', '--prune', '--tags', '--force', 'upstream', '+refs/heads/main:refs/remotes/upstream/main') | Out-Null
-    Git @('checkout', '-q', '-B', 'main', 'origin/main') | Out-Null
-    Git @('reset', '-q', '--hard', 'origin/main') | Out-Null
+    if ((Invoke-RepoGit @('remote') ).Output -notcontains 'upstream') { Invoke-RepoGit @('remote', 'add', 'upstream', $UpstreamUrl) | Out-Null }
+    Invoke-RepoGit @('fetch', '--prune', 'origin') | Out-Null
+    Invoke-RepoGit @('fetch', '--prune', '--tags', '--force', 'upstream', '+refs/heads/main:refs/remotes/upstream/main') | Out-Null
+    Invoke-RepoGit @('checkout', '-q', '-B', 'main', 'origin/main') | Out-Null
+    Invoke-RepoGit @('reset', '-q', '--hard', 'origin/main') | Out-Null
 }
 
 function Sync-Fork {
-    if ((Git @('merge-base', '--is-ancestor', 'upstream/main', 'HEAD') -AllowFailure).Code -eq 0) {
+    if ((Invoke-RepoGit @('merge-base', '--is-ancestor', 'upstream/main', 'HEAD') -AllowFailure).Code -eq 0) {
         Write-Log 'fork main already contains upstream main'
         return
     }
-    $merge = Git @('merge', '--no-edit', '-m', 'Merge upstream main into fork', 'upstream/main') -AllowFailure
+    $merge = Invoke-RepoGit @('merge', '--no-edit', '-m', 'Merge upstream main into fork', 'upstream/main') -AllowFailure
     if ($merge.Code -ne 0) {
-        Git @('merge', '--abort') -AllowFailure | Out-Null
+        Invoke-RepoGit @('merge', '--abort') -AllowFailure | Out-Null
         Show-Notice 'Cage fork 同步冲突' '上游 main 与 fork 的修复冲突，fork 未更新；请处理冲突后再同步。'
         return
     }
-    Git @('push', 'origin', 'main') | Out-Null
-    Write-Log ('fork main synced to ' + (Git @('rev-parse', '--short', 'HEAD')).Output)
+    Invoke-RepoGit @('push', 'origin', 'main') | Out-Null
+    Write-Log ('fork main synced to ' + (Invoke-RepoGit @('rev-parse', '--short', 'HEAD')).Output)
 }
 
 function Get-Patches {
-    $text = (Git @('show', 'HEAD:.cage-fork/patches.txt')).Output
+    $text = (Invoke-RepoGit @('show', 'HEAD:.cage-fork/patches.txt')).Output
     return @($text | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ } | ForEach-Object { ($_ -split '\s+')[0] })
 }
 
 function Build-Patched([string]$Version) {
     $tag = "v$Version"
-    $tagCommit = ((Git @('rev-parse', "refs/tags/$tag^{commit}") -AllowFailure).Output | Select-Object -First 1)
+    $tagCommit = ((Invoke-RepoGit @('rev-parse', "refs/tags/$tag^{commit}") -AllowFailure).Output | Select-Object -First 1)
     if (-not $tagCommit -or $tagCommit -notmatch '^[0-9a-f]{40}$') { throw "上游没有版本标签 $tag" }
     $patches = Get-Patches
     $keySource = ($tagCommit + ' ' + ($patches -join ' '))
@@ -125,22 +125,22 @@ function Build-Patched([string]$Version) {
     if (Test-Path (Join-Path $out 'cage.exe')) { return $out }
 
     Write-Log "building patched backend for $tag ($key)"
-    if (Test-Path $Work) { Git @('worktree', 'remove', '--force', $Work) -AllowFailure | Out-Null; Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue }
-    Git @('worktree', 'prune') | Out-Null
-    Git @('worktree', 'add', '--detach', $Work, $tagCommit) | Out-Null
+    if (Test-Path $Work) { Invoke-RepoGit @('worktree', 'remove', '--force', $Work) -AllowFailure | Out-Null; Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue }
+    Invoke-RepoGit @('worktree', 'prune') | Out-Null
+    Invoke-RepoGit @('worktree', 'add', '--detach', $Work, $tagCommit) | Out-Null
     try {
         $applied = @()
         foreach ($patch in $patches) {
-            if ((GitWork @('merge-base', '--is-ancestor', $patch, 'HEAD') -AllowFailure).Code -eq 0) { Write-Log "  $($patch.Substring(0,8)) already in $tag"; continue }
-            $pick = GitWork @('cherry-pick', '-x', '--allow-empty', $patch) -AllowFailure
+            if ((Invoke-WorkGit @('merge-base', '--is-ancestor', $patch, 'HEAD') -AllowFailure).Code -eq 0) { Write-Log "  $($patch.Substring(0,8)) already in $tag"; continue }
+            $pick = Invoke-WorkGit @('cherry-pick', '-x', '--allow-empty', $patch) -AllowFailure
             if ($pick.Code -ne 0) {
-                $status = (GitWork @('status', '--porcelain')).Output
-                if (-not $status) { GitWork @('cherry-pick', '--skip') | Out-Null; Write-Log "  $($patch.Substring(0,8)) already made upstream"; continue }
-                GitWork @('cherry-pick', '--abort') -AllowFailure | Out-Null
+                $status = (Invoke-WorkGit @('status', '--porcelain')).Output
+                if (-not $status) { Invoke-WorkGit @('cherry-pick', '--skip') | Out-Null; Write-Log "  $($patch.Substring(0,8)) already made upstream"; continue }
+                Invoke-WorkGit @('cherry-pick', '--abort') -AllowFailure | Out-Null
                 Show-Notice "Cage 修复无法套用到 $tag" "补丁 $($patch.Substring(0,8)) 与新版本冲突，已保留官方原版后台；需要人工调整补丁。"
                 throw "patch $patch conflicts with $tag"
             }
-            if (-not (GitWork @('diff', '--quiet', 'HEAD~1', 'HEAD') -AllowFailure).Code) { GitWork @('reset', '-q', '--hard', 'HEAD~1') | Out-Null; Write-Log "  $($patch.Substring(0,8)) already made upstream"; continue }
+            if (-not (Invoke-WorkGit @('diff', '--quiet', 'HEAD~1', 'HEAD') -AllowFailure).Code) { Invoke-WorkGit @('reset', '-q', '--hard', 'HEAD~1') | Out-Null; Write-Log "  $($patch.Substring(0,8)) already made upstream"; continue }
             $applied += $patch
             Write-Log "  applied $($patch.Substring(0,8))"
         }
@@ -154,17 +154,17 @@ function Build-Patched([string]$Version) {
             Show-Notice "Cage 修复版编译失败（$tag）" '已保留官方原版后台，详情见 cage-patcher.log。'
             throw "build failed for $tag"
         }
-        $patchedCommit = ((GitWork @('rev-parse', 'HEAD')).Output | Select-Object -First 1)
-        GitWork @('push', '--force', 'origin', "HEAD:refs/heads/$tag-patched") -AllowFailure | ForEach-Object { if ($_.Code) { Write-Log "  push $tag-patched failed: $($_.Output -join ' ')" } }
+        $patchedCommit = ((Invoke-WorkGit @('rev-parse', 'HEAD')).Output | Select-Object -First 1)
+        Invoke-WorkGit @('push', '--force', 'origin', "HEAD:refs/heads/$tag-patched") -AllowFailure | ForEach-Object { if ($_.Code) { Write-Log "  push $tag-patched failed: $($_.Output -join ' ')" } }
         $info = [ordered]@{ version = $Version; tag = $tag; tag_commit = $tagCommit; patched_commit = $patchedCommit; applied = $applied; sha256 = (Get-Sha256 (Join-Path $staging 'cage.exe')); built = (Get-Date).ToString('o') }
         Write-Utf8NoBom (Join-Path $staging 'build.json') ($info | ConvertTo-Json)
         Move-Item $staging $out
         Write-Log "built $out"
         return $out
     } finally {
-        Git @('worktree', 'remove', '--force', $Work) -AllowFailure | Out-Null
+        Invoke-RepoGit @('worktree', 'remove', '--force', $Work) -AllowFailure | Out-Null
         Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
-        Git @('worktree', 'prune') -AllowFailure | Out-Null
+        Invoke-RepoGit @('worktree', 'prune') -AllowFailure | Out-Null
     }
 }
 
