@@ -316,12 +316,14 @@ func TestManualEgressNICUsesTheAutomaticRebindBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated := strings.Replace(string(data), "interface-name: en0", "interface-name: "+nicName, 1)
-	if updated == string(data) || !strings.Contains(updated, "interface-name: "+nicName) {
+	updated := strings.Replace(string(data), "interface-name: en0\n", "interface-name: "+nicName+"\n", 1)
+	if !strings.Contains(updated, "interface-name: "+nicName+"\n") {
 		t.Fatalf("fixture binding was not rewritten: %s", data)
 	}
-	if err := os.WriteFile(path, []byte(updated), 0600); err != nil {
-		t.Fatal(err)
+	if updated != string(data) {
+		if err := os.WriteFile(path, []byte(updated), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	prevValidate := validateProxyCore
 	t.Cleanup(func() { validateProxyCore = prevValidate })
