@@ -201,3 +201,80 @@ func TestCoreRejectsInvalidProtocolParameterAfterImport(t *testing.T) {
 		t.Fatal("core validation did not reject the invalid parameter safely", err)
 	}
 }
+
+// REALITY servers that expect the X25519MLKEM768 key share Xray clients send
+// by default fail an X25519-only hello with "REALITY authentication failed".
+// Imports and nodes stored by older versions both get the share; a value set
+// in the node, in any key spelling the core accepts, is kept.
+func TestRealityOffersPostQuantumKeyShareByDefault(t *testing.T) {
+	const node = `proxies: [{name: r, type: vless, server: 203.0.113.10, port: 443, uuid: 00000000-0000-4000-8000-000000000000, tls: true, servername: example.com, reality-opts: {public-key: CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, short-id: "01"%s}}, {name: t, type: trojan, server: 203.0.113.11, port: 443, password: secret}]`
+	runtimeOpts := func(t *testing.T, s Store) map[string]any {
+		t.Helper()
+		var cfg struct{ Proxies []map[string]any }
+		raw, err := s.Runtime(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		var opts map[string]any
+		for _, proxy := range cfg.Proxies {
+			if proxy["type"] == "trojan" {
+				if _, set := proxy["reality-opts"]; set {
+					t.Fatal("a node without REALITY gained reality-opts")
+				}
+				continue
+			}
+			opts, _ = proxy["reality-opts"].(map[string]any)
+		}
+		if opts == nil {
+			t.Fatal("runtime lost the REALITY node")
+		}
+		return opts
+	}
+	for _, tc := range []struct {
+		name, extra, key string
+		want             any
+	}{
+		{"omitted", "", "support-x25519mlkem768", true},
+		{"explicit-false", ", support-x25519mlkem768: false", "support-x25519mlkem768", false},
+		{"core-key-variant", ", support_x25519mlkem768: false", "support_x25519mlkem768", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := Load(t.TempDir())
+			if err := s.Import("r", "", []byte(fmt.Sprintf(node, tc.extra)), "r", 0, ""); err != nil {
+				t.Fatal(err)
+			}
+			s.Selected = s.Sources[0].Nodes[0].ID
+			stored, _ := s.Sources[0].Nodes[0].Config["reality-opts"].(map[string]any)
+			if stored[tc.key] != tc.want {
+				t.Fatalf("imported %s=%v, want %v", tc.key, stored[tc.key], tc.want)
+			}
+			opts := runtimeOpts(t, s)
+			if opts[tc.key] != tc.want {
+				t.Fatalf("runtime %s=%v, want %v", tc.key, opts[tc.key], tc.want)
+			}
+			if tc.key != "support-x25519mlkem768" {
+				if _, added := opts["support-x25519mlkem768"]; added {
+					t.Fatal("runtime added a second spelling of the key-share option")
+				}
+			}
+		})
+	}
+	t.Run("stored-by-older-version", func(t *testing.T) {
+		s, _ := Load(t.TempDir())
+		if err := s.Import("r", "", []byte(fmt.Sprintf(node, "")), "r", 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		s.Selected = s.Sources[0].Nodes[0].ID
+		stored := s.Sources[0].Nodes[0].Config["reality-opts"].(map[string]any)
+		delete(stored, "support-x25519mlkem768")
+		if opts := runtimeOpts(t, s); opts["support-x25519mlkem768"] != true {
+			t.Fatalf("runtime did not offer the key share for an older node: %v", opts)
+		}
+		if _, changed := stored["support-x25519mlkem768"]; changed {
+			t.Fatal("runtime changed the stored node")
+		}
+	})
+}

@@ -272,16 +272,18 @@ Windows 主机只选择带可用 IPv4 和默认路由的硬件网卡；VPN、TUN
 
 从 V2rayN 等客户端迁入 VLESS + TCP + REALITY 节点后，可能出现配置校验通过、真实 HTTPS 请求失败，核心日志报 `REALITY authentication failed` 的情况。先逐项对照原客户端与服务端参数，包括服务器、端口、UUID、传输方式、SNI、客户端指纹、flow、公钥和 short-id；配置语法正确仍可能存在握手兼容问题。
 
-参数核对一致后，可按 [Mihomo 官方 TLS 文档](https://wiki.metacubex.one/config/proxies/tls/#reality-optssupport-x25519mlkem768)检查 `reality-opts.support-x25519mlkem768`，该选项用于支持 X25519-MLKEM768 密钥交换。对于需要此兼容选项的节点，在该节点现有的 `reality-opts` 中保留原公钥和 short-id，并添加：
+Cage 默认让 REALITY 节点按 Xray 客户端的方式握手：未设置 `client-fingerprint` 时使用 `chrome`，未设置 `reality-opts.support-x25519mlkem768` 时开启它，在 ClientHello 中同时提供 X25519MLKEM768 与 X25519 密钥（见 [Mihomo 官方 TLS 文档](https://wiki.metacubex.one/config/proxies/tls/#reality-optssupport-x25519mlkem768)）。要求 X25519MLKEM768 的服务端会拒绝只带 X25519 的握手，表现为参数全部一致仍报 `REALITY authentication failed`；不要求的服务端照常使用 X25519。这两项在导入时补全，旧版本保存的节点在生成运行配置时补全，节点里已写明的值（包括 `support_x25519mlkem768` 等写法）保持不变。
+
+ClientHello 因此变大。若某个节点在中间链路丢弃大报文时出现握手超时，只对该节点在 `reality-opts` 中保留原公钥和 short-id，并写明：
 
 ```yaml
 reality-opts:
   public-key: <原节点公钥>
   short-id: <原节点 short-id>
-  support-x25519mlkem768: true
+  support-x25519mlkem768: false
 ```
 
-这是节点内的配置片段，需放回完整的 Clash/Mihomo YAML 后重新导入、应用。保留原配置，每次只调整这一项，再重复相同的 HTTPS 与出口检查。部分节点在启用此项后可以恢复连接；请按原节点与服务端要求使用，不要对所有 REALITY 节点无条件添加或重写参数。若仍失败，保留日志继续排查，不能仅凭该错误判断服务端版本或设置，也不要通过关闭证书校验、放宽出口规则或启用直连回退处理。
+这是节点内的配置片段，需放回完整的 Clash/Mihomo YAML 后重新导入、应用，再重复相同的 HTTPS 与出口检查。若仍失败，保留日志继续排查，不能仅凭该错误判断服务端版本或设置，也不要通过关闭证书校验、放宽出口规则或启用直连回退处理。
 
 ### TLS 节点无 client-fingerprint 时握手超时
 

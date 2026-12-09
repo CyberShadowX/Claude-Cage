@@ -159,7 +159,7 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 					issue.Reason = err.Error()
 				}
 			}
-			defaultRealityFingerprint(p)
+			defaultRealityClientHello(p)
 		}
 		issues[i] = issue
 		if issue.Reason != "" {
@@ -263,18 +263,34 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 	return out, skipped, nil
 }
 
-// defaultRealityFingerprint gives a REALITY node without client-fingerprint
-// the Chrome ClientHello. The core otherwise sends Go's own ClientHello, which
-// REALITY servers accept but never forward data for (#1260). Shadowrocket,
-// Surge and Xray clients send a browser fingerprint by default, so their
-// exports omit it. Every import path ends here, so the default is set once.
-func defaultRealityFingerprint(p map[string]any) {
-	if _, reality := p["reality-opts"]; !reality {
+// defaultRealityClientHello gives a REALITY node the ClientHello that Xray,
+// Shadowrocket and Surge clients send by default, so their exports omit it:
+//   - client-fingerprint chrome. The core otherwise sends Go's own ClientHello,
+//     which REALITY servers accept but never forward data for (#1260).
+//   - the X25519MLKEM768 key share (reality-opts.support-x25519mlkem768).
+//     Xray clients offer it by default; REALITY servers that expect it fail
+//     an X25519-only hello with "REALITY authentication failed" although every
+//     node parameter matches. Servers without it still accept the X25519 share.
+//
+// Values set in the node are kept. Every import path ends here, and Runtime
+// applies it again to nodes stored by older versions. The options map is
+// replaced rather than edited, so a runtime copy never changes the store.
+func defaultRealityClientHello(p map[string]any) {
+	opts, reality := p["reality-opts"].(map[string]any)
+	if !reality {
 		return
 	}
 	if fp, _ := p["client-fingerprint"].(string); fp == "" {
 		p["client-fingerprint"] = "chrome"
 	}
+	for key := range opts {
+		if optionKey(key) == "support-x25519mlkem768" {
+			return
+		}
+	}
+	opts = maps.Clone(opts)
+	opts["support-x25519mlkem768"] = true
+	p["reality-opts"] = opts
 }
 
 // A pending node retains an explicit rejecting dialer in every generated
