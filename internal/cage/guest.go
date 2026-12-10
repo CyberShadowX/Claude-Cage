@@ -178,6 +178,18 @@ var nativeIMESession string
 //go:embed native-input.mjs
 var nativeInputClient string
 
+// nativeInputSocket is where native-ime.py listens, relative to the HOME of
+// the session it serves. The relay connects to the same path.
+const nativeInputSocket = ".cache/input-method/input.sock"
+
+// NativeInputProbe is a shell fragment that prints 1 while the input bridge
+// of the session whose HOME is home listens, and 0 otherwise. A session
+// started before the bridge moved listens at a path its current relay never
+// reaches, so only the current path counts.
+func NativeInputProbe(home string) string {
+	return `{ if test -S "` + home + "/" + nativeInputSocket + `"; then printf 1; else printf 0; fi; }`
+}
+
 func nativeInputScript() string {
 	return "\nsudo tee /usr/local/libexec/native-input >/dev/null <<'CAGE_NATIVE_INPUT'\n" + nativeIME + "\nCAGE_NATIVE_INPUT\nsudo chmod 0755 /usr/local/libexec/native-input\n" +
 		"sudo tee /usr/local/libexec/input-session >/dev/null <<'CAGE_INPUT_SESSION'\n" + nativeIMESession + "\nCAGE_INPUT_SESSION\nsudo chmod 0755 /usr/local/libexec/input-session\n" +

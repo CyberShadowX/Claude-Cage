@@ -90,5 +90,6 @@ try {
     }
     assert.ok(retired, 'Controller did not retire; preserve the isolated profile for inspection.');
   }
-  await rm(profile, { recursive: true, force: true });
+  // macOS can return ENOTEMPTY while a retiring controller releases files.
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

@@ -2863,6 +2863,8 @@ def entrypoint(args):
         print("未找到官方 Claude Code CLI，请先在环境中安装后重试。", file=sys.stderr)
     except _runtime["RuntimePathConflict"]:
         print("终端运行路径发生冲突，原数据已保留，请同步环境组件后重试。", file=sys.stderr)
+    except _runtime["LauncherNotExecutable"]:
+        print("无法打开授权页：临时目录和主目录缓存都不允许执行程序，请检查它们的挂载选项（noexec）后重试；现有登录信息已保留。", file=sys.stderr)
     except (OSError, ValueError, subprocess.SubprocessError, TypeError) as error:
         # Record only the exception class and OS error name. The raw exception
         # can contain user paths, credentials, CLI arguments or callback URLs.

@@ -610,8 +610,17 @@ class ChannelTests(unittest.TestCase):
             self.assertTrue(registry.called)
         channel.save(path, state)
         with patch.object(channel, "running_sessions", return_value=[{"sessionId": self.session, "pid": child.pid}]):
-            self.assertTrue(channel.view(config, self.session)["paused"])
-            self.assertTrue(channel.active_session_state(self.session, str(config))["paused"])
+            # waitpid has already reported the stop. On a busy macOS runner,
+            # ps can still answer late or time out once and look like "running".
+            deadline = time.monotonic() + 6
+            observed = None
+            while True:
+                observed = channel.process_status(child.pid)
+                paused = channel.view(config, self.session)["paused"] and channel.active_session_state(self.session, str(config))["paused"]
+                if paused or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+            self.assertTrue(paused, f"stopped pid {child.pid} last process status {observed}")
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX job control")
     def test_paused_manually_reopened_session_blocks_handoff_and_switch(self):

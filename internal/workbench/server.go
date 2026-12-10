@@ -92,6 +92,9 @@ type Server struct {
 	guestThemeMu                                     sync.Mutex
 	tickets                                          sessionTickets
 	browserControl                                   *browserClient
+	browserTabOpens                                  int
+	browserTabOpenSince                              time.Time
+	browserTabOpenUntil                              time.Time
 	guestLink                                        guestLink
 	op                                               sync.Mutex
 	profile, configPath, exe, origin, token, session string

@@ -58,8 +58,20 @@ export const browserSSHFailureCodes = [
   "browser.ssh.failed",
 ];
 
+// Browser control failures while a tab is opening (internal/workbench/browser_client.go
+// and safety.go). Translated once per code, like the SSH failures above.
+export const browserControlFailureCodes = [
+  "browser.control.timeout",
+  "browser.control.busy",
+  "browser.control.starting",
+  "browser.control.unavailable",
+  "browser.control.gateway_timeout",
+  "browser.control.tab_open",
+];
+
 export const backendMessageKeys = [
   ...browserSSHFailureCodes,
+  ...browserControlFailureCodes,
   "客机磁盘空间不足，无法保存浏览器主页。请在设置的“环境与恢复”中查看客机磁盘用量并清理 APT 安装包缓存，再重新检测。",
   "无法读取客机磁盘用量",
   "安装包缓存未能清理，请确认 APT 空闲后重新盘点",
@@ -208,6 +220,7 @@ export const backendMessageKeys = [
   "使用订阅节点 DNS 时，节点服务器必须是具体域名或 IP，不能包含通配符或匹配规则",
   // Proxy fetch, store, core, delay & workbench errors
   "尚未选择代理节点，请在网络与代理中添加来源并选择节点",
+  "还没有已应用的 Cage 代理，无法经代理下载订阅；首次导入请勾选“通过主机网络下载这份订阅”（Agent 接口传 host_download: true），或粘贴订阅内容导入",
   "代理节点尚未应用或配置不一致，请重新应用节点；外网保持关闭",
   "订阅重定向被拒绝",
   "订阅服务器必须使用公网地址",

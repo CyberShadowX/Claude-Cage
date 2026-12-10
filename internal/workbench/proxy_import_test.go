@@ -2,10 +2,12 @@ package workbench
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -374,5 +376,73 @@ proxy-groups:
 	n := view.Sources[1].Nodes[0]
 	if n.Name != "residential" || !n.RelayRequired || strings.Contains(w.Body.String(), "private-filter") {
 		t.Fatal("incorrect pending status", n)
+	}
+}
+
+// #1656: before any node is selected, a subscription url cannot be downloaded
+// through the Cage proxy. The error names the host download instead of asking
+// for a source, and a Base64 share-link list from the url then imports the
+// same way as pasted content.
+func TestProxyImportURLWithoutAppliedProxyAndBase64Subscription(t *testing.T) {
+	s := testServer(t)
+	p, _ := managedproxy.Load(s.profile)
+	p.Selected, p.Revision = "", ""
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := loadConfig(s.configPath)
+	cfg.ProxyRevision = ""
+	if err := writePrivate(s.configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	links := strings.Join([]string{
+		"anytls://any-pass@any.example.com:443?sni=any.example.com#AnyTLS",
+		"trojan://secret@trojan.example.com:443?sni=trojan.example.com#Trojan",
+		"hysteria2://auth-pass@hy.example.com:443/?sni=hy.example.com#HY2",
+		"vless://0b6c5b04-4f45-4f63-9d2e-6a7d5f3a2c11@vless.example.com:443?security=tls&sni=vless.example.com&type=tcp#VLESS",
+	}, "\n")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(links))))
+	}))
+	t.Cleanup(srv.Close)
+	oldValidate, oldFetch := validateProxyCore, fetchProxySource
+	t.Cleanup(func() { validateProxyCore, fetchProxySource = oldValidate, oldFetch })
+	validateProxyCore = func(_ context.Context, profile string, p managedproxy.Store) error {
+		_, err := p.Runtime(profile)
+		return err
+	}
+	// The real download, against the local test server's certificate.
+	fetchProxySource = func(ctx context.Context, _ *http.Client, rawURL string) ([]byte, string, error) {
+		return managedproxy.Fetch(ctx, srv.Client(), rawURL)
+	}
+	importJob := func(input proxyInput) Job {
+		t.Helper()
+		body, _ := json.Marshal(input)
+		w := request(s, "POST", "/api/proxy/import", s.origin, string(body), true)
+		if w.Code != http.StatusOK {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if job := s.jobs.snapshot(); !job.Running {
+				return job
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("proxy import job did not finish")
+		return Job{}
+	}
+	input := proxyInput{Name: "subscription", URL: srv.URL + "/sub", Interval: 24}
+	job := importJob(input)
+	if job.Error == "" || strings.Contains(job.Error, "尚未选择代理节点") || !strings.Contains(job.Error, "host_download") {
+		t.Fatal("download without an applied proxy did not point to the host download", job.Error)
+	}
+	input.HostDownload = true
+	if job = importJob(input); job.Error != "" {
+		t.Fatal(job.Error)
+	}
+	p, _ = managedproxy.Load(s.profile)
+	if len(p.Sources) != 2 || p.Sources[1].URL != input.URL || len(p.Sources[1].Nodes) != 4 {
+		t.Fatal("Base64 subscription was not imported from its url", len(p.Sources))
 	}
 }

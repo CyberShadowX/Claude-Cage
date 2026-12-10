@@ -1,7 +1,7 @@
 import vm from "node:vm";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { auditBrowser } from "./browser-audit.mjs";
+import { auditBrowser, classifyAuditFailure, waitUntilTabOpenSettles } from "./browser-audit.mjs";
 
 function browser(failMethod, failStage = "network") {
   const contexts = new Set(), excluded = new Set(), pages = new Map(), calls = [];
@@ -178,6 +178,35 @@ test("settings audit cleans up exclusions if minimized window fallback fails", a
   await assert.rejects(auditBrowser(cdp, excluded, false, "UTC"), /window creation failed/);
   assert.equal(calls, 2);
   assert.equal(excluded.size, 0);
+});
+
+test("audit failures keep a fixed stage and never echo the original exception", () => {
+  const timeout = classifyAuditFailure(new Error("Browser command timed out: Target.createTarget"));
+  assert.equal(timeout.status, 503);
+  assert.equal(timeout.stage, "create_target");
+  assert.equal(timeout.code, "cdp_timeout");
+  assert.equal(timeout.error, "浏览器控制命令超时");
+  const leaked = classifyAuditFailure(new Error("open /home/secret/profile failed token=abc"));
+  assert.equal(leaked.code, "internal");
+  assert.equal(leaked.error, "浏览器检测未能完成");
+  assert.equal(JSON.stringify(leaked).includes("secret"), false);
+  assert.deepEqual(classifyAuditFailure(Object.assign(new Error("busy"), { code: "browser_busy" })), {
+    status: 503, stage: "tab_open", code: "browser_busy", error: "浏览器正在打开标签，时区与语言稍后再采样",
+  });
+  assert.equal(classifyAuditFailure(new Error("诊断时区无效")).status, 400);
+});
+
+test("a settings sample waits out an in-flight tab open and reports one that does not finish", async () => {
+  let opening = true;
+  let waits = 0;
+  const settled = await waitUntilTabOpenSettles(() => opening, async () => {
+    waits++;
+    if (waits === 2) opening = false;
+  }, 1000);
+  assert.equal(settled, false);
+  assert.equal(waits, 2);
+  const still = await waitUntilTabOpenSettles(() => true, async () => {}, 0);
+  assert.equal(still, true);
 });
 
 test("settings audit does not open a new window on unrelated createTarget errors", async () => {

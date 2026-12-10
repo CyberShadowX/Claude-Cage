@@ -5,7 +5,7 @@ const runFile = promisify(execFile);
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, constants } from "node:fs";
 import { open } from "node:fs/promises";
 import http from "node:http";
-import { auditBrowser } from "./browser-audit.mjs";
+import { auditBrowser, classifyAuditFailure, waitUntilTabOpenSettles } from "./browser-audit.mjs";
 import { saveHomepage } from "./browser-homepage.mjs";
 import { BrowserVault } from "./browser-vault.mjs";
 import { LoginBrowser, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
@@ -958,8 +958,34 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.url === "/audit") {
-      if (typeof input.timezone !== "string" || input.timezone.length > 128) throw new Error("诊断时区无效");
-      res.end(JSON.stringify(await auditBrowser(auditCDP, auditExclusions, input.network === true, input.timezone, input.device === true)));
+      if (typeof input.timezone !== "string" || input.timezone.length > 128) {
+        const invalid = classifyAuditFailure(new Error("诊断时区无效"));
+        res.writeHead(invalid.status);
+        res.end(JSON.stringify({ error: invalid.error, stage: invalid.stage, code: invalid.code }));
+        return;
+      }
+      // Settings-only monitoring reads the profile. It does not need to run
+      // while a user tab is still being created; that race is what times the
+      // sample out and looks like a timezone failure.
+      if (input.network !== true) {
+        const stillOpening = await waitUntilTabOpenSettles(
+          () => openingTargets > 0,
+          (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        );
+        if (stillOpening) {
+          const busy = classifyAuditFailure(Object.assign(new Error("tab open"), { code: "browser_busy" }));
+          res.writeHead(busy.status);
+          res.end(JSON.stringify({ error: busy.error, stage: busy.stage, code: busy.code }));
+          return;
+        }
+      }
+      try {
+        res.end(JSON.stringify(await auditBrowser(auditCDP, auditExclusions, input.network === true, input.timezone, input.device === true)));
+      } catch (error) {
+        const failure = classifyAuditFailure(error);
+        res.writeHead(failure.status);
+        res.end(JSON.stringify({ error: failure.error, stage: failure.stage, code: failure.code }));
+      }
       return;
     }
     const result = await mutate(async () => {
@@ -1150,6 +1176,15 @@ const server = http.createServer(async (req, res) => {
     if (req.url === "/homepage" && error.code === "ENOSPC") {
       res.writeHead(507);
       res.end(JSON.stringify({ code: "disk_full" }));
+      return;
+    }
+    // This catch serves every route, not only /audit. A CDP command that
+    // timed out means the controller did not answer, so it is 503 here as
+    // well as on /audit. Other failures stay HTTP 400 with their own message.
+    const timeout = classifyAuditFailure(error);
+    if (timeout.code === "cdp_timeout") {
+      res.writeHead(timeout.status);
+      res.end(JSON.stringify({ error: timeout.error, stage: timeout.stage, code: timeout.code }));
       return;
     }
     res.writeHead(400);

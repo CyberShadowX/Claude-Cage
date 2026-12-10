@@ -11,6 +11,7 @@
 #include <math.h>
 #include "native-input.h"
 #include "media-plugins.h"
+#include "shared-clipboard.h"
 
 #ifndef CAGE_VERSION
 #define CAGE_VERSION "development"
@@ -387,7 +388,7 @@ static char *choose_file(GtkFileChooserAction kind, const char *title, const cha
     app.picker_open = FALSE;
     return path;
 }
-typedef struct { WebKitScriptMessageReply *reply; JSCContext *context; gboolean sync, defer_files; guint64 revision, generation; char *connection; GPtrArray *clipboard_paths; } PendingReply;
+typedef struct { WebKitScriptMessageReply *reply; JSCContext *context; gboolean sync, defer_files, clipboard_spreadsheet; guint64 revision, generation; char *connection; GPtrArray *clipboard_paths; } PendingReply;
 static PendingReply *pending_reply(WebKitScriptMessageReply *reply, JSCContext *context) {
     PendingReply *pending = g_new0(PendingReply, 1);
     pending->reply = webkit_script_message_reply_ref(reply);
@@ -698,21 +699,32 @@ static void clipboard_content_image(GtkClipboard *clipboard, GdkPixbuf *image, g
     pending_free(pending);
 }
 static void clipboard_rich_text(GtkClipboard *clipboard, const gchar *text, gpointer data) {
-    if (text && *text) clipboard_content_text(clipboard, text, data);
-    else gtk_clipboard_request_image(clipboard, clipboard_content_image, data);
+    PendingReply *pending = data;
+    if (text && *text) clipboard_content_text(clipboard, text, pending);
+    else if (pending->clipboard_spreadsheet) clipboard_content_text(clipboard, "", pending);
+    else gtk_clipboard_request_image(clipboard, clipboard_content_image, pending);
 }
 /* Word processors and spreadsheets publish a rendered picture next to the
    text they copied. Such a copy is text: sharing the picture would replace
    the text with an image on both sides. */
 static void clipboard_content_targets(GtkClipboard *clipboard, GdkAtom *targets, gint count, gpointer data) {
-    gboolean rich = FALSE;
-    for (gint index = 0; targets && index < count && !rich; index++) {
+    PendingReply *pending = data;
+    gboolean spreadsheet = FALSE, rich = FALSE;
+    for (gint index = 0; targets && index < count; index++) {
         char *name = gdk_atom_name(targets[index]);
-        rich = name && (!strcmp(name, "text/rtf") || !strcmp(name, "application/rtf") || !strcmp(name, "text/richtext"));
+        if (clipboard_is_spreadsheet_target(name)) spreadsheet = TRUE;
+        else if (clipboard_is_rich_text_target(name)) rich = TRUE;
         g_free(name);
     }
-    if (rich && gtk_targets_include_text(targets, count)) gtk_clipboard_request_text(clipboard, clipboard_rich_text, data);
-    else gtk_clipboard_request_image(clipboard, clipboard_content_image, data);
+    pending->clipboard_spreadsheet = spreadsheet;
+    if (spreadsheet) {
+        if (gtk_targets_include_text(targets, count)) gtk_clipboard_request_text(clipboard, clipboard_rich_text, pending);
+        else clipboard_content_text(clipboard, "", pending);
+    } else if (rich && gtk_targets_include_text(targets, count)) {
+        gtk_clipboard_request_text(clipboard, clipboard_rich_text, pending);
+    } else {
+        gtk_clipboard_request_image(clipboard, clipboard_content_image, pending);
+    }
 }
 static void file_selection_free(gpointer data) {
     FileSelection *selection = data;
@@ -817,6 +829,53 @@ static void clipboard_sync_reply(PendingReply *pending, gboolean superseded) {
     while (g_main_context_iteration(NULL, FALSE)) { }
     char *json = g_strdup_printf("{\"revision\":%lu,\"superseded\":%s}", (unsigned long)clipboard_current_revision(), superseded ? "true" : "false");
     reply_json(pending->reply, pending->context, json); g_free(json); pending_free(pending);
+}
+typedef struct {
+    PendingReply *pending;
+    char *text;
+    gboolean has_spreadsheet, has_rich;
+} ClipboardTextWrite;
+static void clipboard_sync_write_finish(GtkClipboard *clipboard, const gchar *existing, ClipboardTextWrite *op) {
+    PendingReply *pending = op->pending;
+    char *text = op->text;
+    gboolean has_spreadsheet = op->has_spreadsheet;
+    gboolean has_rich = op->has_rich;
+    g_free(op);
+    if (pending->generation != clipboard_generation || pending->revision != clipboard_current_revision()) {
+        g_free(text);
+        clipboard_sync_reply(pending, TRUE);
+        return;
+    }
+    if (!clipboard_should_preserve_host_rich_text(has_spreadsheet, has_rich, existing, text)) {
+        gtk_clipboard_set_text(clipboard, text, -1);
+        clipboard_revision++;
+    }
+    g_free(text);
+    clipboard_sync_reply(pending, FALSE);
+}
+static void clipboard_sync_write_text(GtkClipboard *clipboard, const gchar *existing, gpointer data) {
+    clipboard_sync_write_finish(clipboard, existing, data);
+}
+static void clipboard_sync_write_targets(GtkClipboard *clipboard, GdkAtom *targets, gint count, gpointer data) {
+    ClipboardTextWrite *op = data;
+    if (op->pending->generation != clipboard_generation || op->pending->revision != clipboard_current_revision()) {
+        PendingReply *pending = op->pending;
+        g_free(op->text);
+        g_free(op);
+        clipboard_sync_reply(pending, TRUE);
+        return;
+    }
+    for (gint index = 0; targets && index < count; index++) {
+        char *name = gdk_atom_name(targets[index]);
+        if (clipboard_is_spreadsheet_target(name)) op->has_spreadsheet = TRUE;
+        else if (clipboard_is_rich_text_target(name)) op->has_rich = TRUE;
+        g_free(name);
+    }
+    if ((op->has_spreadsheet || op->has_rich) && gtk_targets_include_text(targets, count)) {
+        gtk_clipboard_request_text(clipboard, clipboard_sync_write_text, op);
+        return;
+    }
+    clipboard_sync_write_finish(clipboard, NULL, op);
 }
 static void clipboard_cache_command(const char *action, const char *id, BackendCallback callback, gpointer data) {
     char *quoted = quote(id ? id : "");
@@ -1261,7 +1320,10 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
             if (loader) g_object_unref(loader);
             g_free(bytes);
         } else if (json_object_has_member(request,"text") && strlen(text_member(request,"text")) <= MAX_MESSAGE) {
-            gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),text_member(request,"text"),-1); clipboard_revision++; clipboard_sync_reply(pending,FALSE);
+            ClipboardTextWrite *op = g_new0(ClipboardTextWrite, 1);
+            op->pending = pending;
+            op->text = g_strdup(text_member(request, "text"));
+            gtk_clipboard_request_targets(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), clipboard_sync_write_targets, op);
         } else { reply_error(reply,"剪贴板内容格式或大小无效。"); pending_free(pending); }
     } else if (!strcmp(name, "clipboardReadContent")) {
         gtk_clipboard_request_uris(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), clipboard_file_uris, pending_reply(reply, context));

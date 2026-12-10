@@ -1426,6 +1426,11 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 	timing.until = state.Until
 	s.publishGate(state)
 	if state.Mode != cage.GateOpen || state.Report == nil {
+		s.mu.Lock()
+		if s.safety.monitorError == transientBrowserTabOpenMessage {
+			s.safety.monitorError = ""
+		}
+		s.mu.Unlock()
 		timing.result = "gate_not_open"
 		if state.Mode == cage.GateClosed && !state.Fault {
 			timing.result, timing.gateRun, timing.gateEpoch = "gate_closed", state.RunID, state.Epoch
@@ -1483,15 +1488,24 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 		browser, e := s.browserObservation(ctx, cfg, false)
 		if e != nil {
 			s.closeIdleBrowserConnections()
-			timing.stage("browser_settings_retry")
-			select {
-			case <-ctx.Done():
-			case <-time.After(guestProbeRetryDelay):
-				browser, e = s.browserObservation(ctx, cfg, false)
+			// A tab open is still holding Chromium. Another sample 500ms later
+			// hits the same stall; the deferred round below checks again once
+			// the controller answers.
+			if !transientBrowserControlFailure(e) || !s.browserTabOpenActive(time.Now()) {
+				timing.stage("browser_settings_retry")
+				select {
+				case <-ctx.Done():
+				case <-time.After(guestProbeRetryDelay):
+					browser, e = s.browserObservation(ctx, cfg, false)
+				}
 			}
 		}
 		timing.stage("browser_settings")
 		if e != nil {
+			if s.deferTransientBrowserObservation(ctx, client, state, e) {
+				timing.result = "browser_control_retry"
+				return
+			}
 			issue = "浏览器时区或语言的运行状态无法确认，请重新检测"
 			if probe, ok := errors.AsType[browserProbeError](e); ok {
 				issue += "。原因：" + probe.reason()
@@ -1509,6 +1523,10 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 }
 
 const transientExitProbeMessage = "出口检测暂时超时，正在重试；现有联网许可未延长"
+
+// Shown while the gate stays open. The code is the translation key; the
+// diagnostic log keeps the fixed failure code separately.
+const transientBrowserTabOpenMessage = "打开标签时浏览器控制暂时无响应，时区与语言尚未重新采样。现有联网许可保持到原到期时间，浏览器恢复响应后会自动重新检查。（代码 browser.control.tab_open）"
 
 const guestProbeRetryDelay = 500 * time.Millisecond
 
@@ -1540,6 +1558,74 @@ func (s *Server) monitorGuestSettings(ctx context.Context, cfg cage.Config, timi
 		return "系统时区或语言的运行状态无法确认，请重新检测", false
 	}
 	return "", false
+}
+
+// A control timeout while a tab is opening is not evidence that the browser's
+// timezone or language changed. Keep the current lease and sample again when
+// the controller answers. A real mismatch, or the same failure once the open
+// has finished, still closes the gate.
+func transientBrowserControlFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	// The monitor's own deadline is not a browser error code. A cancelled
+	// check is handled by the caller and does not keep the lease by itself.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	switch usererror.Code(err) {
+	case "browser.control.timeout", "browser.control.busy", "browser.control.starting",
+		"browser.control.unavailable", "browser.control.gateway_timeout",
+		"browser.ssh.forward", "browser.ssh.refused", "browser.ssh.timeout", "browser.ssh.interrupted":
+		return true
+	default:
+		return false
+	}
+}
+
+func browserControlCode(err error) string {
+	if code := usererror.Code(err); code != "" {
+		return code
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "browser.control.timeout"
+	}
+	return "browser.control.unavailable"
+}
+
+func (s *Server) deferTransientBrowserObservation(ctx context.Context, client *cage.GateClient, observed cage.GateStatus, cause error) bool {
+	if !transientBrowserControlFailure(cause) || !s.browserTabOpenActive(time.Now()) {
+		return false
+	}
+	s.safetyOp.Lock()
+	defer s.safetyOp.Unlock()
+	s.mu.Lock()
+	blocked := s.networkMonitorBlockedLocked()
+	s.mu.Unlock()
+	if blocked || ctx.Err() != nil {
+		return true
+	}
+	cfg, err := loadConfig(s.configPath)
+	if err != nil || cfg.Fingerprint() != observed.Configuration {
+		return false
+	}
+	current, err := client.Status(ctx)
+	if err != nil {
+		return true
+	}
+	if current.RunID != observed.RunID || current.Epoch != observed.Epoch || current.Mode != cage.GateOpen {
+		return true
+	}
+	pressure := ""
+	if resources, err := cage.ReadResourceStatus(s.instanceDir()); err == nil && time.Since(resources.ObservedAt) <= 10*time.Second {
+		pressure = fmt.Sprintf(" guest_pressure=%t host_pressure=%t", resources.Pressure, resources.HostPressure)
+	}
+	// Dots in a code look like a hostname and would be redacted out of the export.
+	_ = diagnostics.New(s.profile).Record("warn", "browser", fmt.Sprintf("operation=/audit result=deferred code=%s tab_open=true%s", strings.ReplaceAll(browserControlCode(cause), ".", "_"), pressure))
+	s.mu.Lock()
+	s.safety.monitorError = transientBrowserTabOpenMessage
+	s.mu.Unlock()
+	return true
 }
 
 // Keep the already granted lease unchanged while retrying a timed-out exit

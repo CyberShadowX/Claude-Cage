@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { backendMessageKeys, browserSSHFailureCodes, localizeBackendMessage } from "./backend-message.mjs";
+import { backendMessageKeys, browserControlFailureCodes, browserSSHFailureCodes, localizeBackendMessage } from "./backend-message.mjs";
 import { formatMessage } from "./message-catalog.mjs";
 import { httpErrorMessage, nativeFailureMessage } from "./error-message.mjs";
 
@@ -204,6 +204,36 @@ test("browser SSH failure codes are localized once per code in every language, w
         assert.equal(localized, `${catalog[code]} (${code})`, `${id}: ${operation} ${code}`);
         if (id !== "zh-TW") assert.doesNotMatch(localized, /\p{Script=Han}/u, `${id}: Han leak for ${code}`);
       }
+    }
+  }
+});
+
+test("browser control failures during tab open are localized once per code", () => {
+  assert.deepEqual([...browserControlFailureCodes].sort(), [
+    "browser.control.busy",
+    "browser.control.gateway_timeout",
+    "browser.control.starting",
+    "browser.control.tab_open",
+    "browser.control.timeout",
+    "browser.control.unavailable",
+  ]);
+  const samples = {
+    "browser.control.timeout": "执行浏览器操作失败：浏览器控制暂时无响应，命令超时。请稍候再试；若正在打开标签，等待页面出现后再操作。（代码 browser.control.timeout）",
+    "browser.control.busy": "执行浏览器操作失败：浏览器正在打开标签，这次操作暂时无法完成。请稍候再试。（代码 browser.control.busy）",
+    "browser.control.starting": "执行浏览器操作失败：浏览器仍在启动。请等待启动完成后再操作。（代码 browser.control.starting）",
+    "browser.control.unavailable": "读取浏览器检测结果失败：环境内的服务尚未就绪或已停止响应。请先确认环境已启动；等待后仍无法连接时，查看环境设置中的组件状态。（代码 browser.control.unavailable）",
+    "browser.control.gateway_timeout": "读取浏览器检测结果失败：等待环境内服务响应超时。请检查环境负载并稍后再试；持续超时则导出诊断包。（代码 browser.control.gateway_timeout）",
+    "browser.control.tab_open": "打开标签时浏览器控制暂时无响应，时区与语言尚未重新采样。现有联网许可保持到原到期时间，浏览器恢复响应后会自动重新检查。（代码 browser.control.tab_open）",
+  };
+  for (const code of browserControlFailureCodes) assert.equal(localizeBackendMessage(samples[code], formatMessage), samples[code]);
+  for (const { id } of languages) {
+    const catalog = JSON.parse(read(`./locales/${id}.json`));
+    const localize = (source, ...values) => formatMessage(Object.hasOwn(catalog, source) ? catalog[source] : source, ...values);
+    for (const code of browserControlFailureCodes) {
+      assert.ok(catalog[code]?.trim() && catalog[code] !== code, `${id}: missing ${code}`);
+      const localized = localizeBackendMessage(samples[code], localize);
+      assert.equal(localized, `${catalog[code]} (${code})`, `${id}: ${code}`);
+      if (id !== "zh-TW") assert.doesNotMatch(localized, /\p{Script=Han}/u, `${id}: Han leak for ${code}`);
     }
   }
 });
